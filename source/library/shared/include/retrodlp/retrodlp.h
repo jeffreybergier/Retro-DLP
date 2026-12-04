@@ -248,6 +248,12 @@ RDLP_API int rdlp_selection_media_width(const rdlp_selection *selection,
                                         size_t media_index);
 RDLP_API int rdlp_selection_media_height(const rdlp_selection *selection,
                                          size_t media_index);
+/* 1 when the media URL names an HLS media playlist (fragmented MP4 with an
+   EXT-X-MAP init segment) instead of a direct media URL. Custom transports
+   must follow the playlist, init, and segment chain; rdlp_download_selection
+   performs that fetch itself. 0 for direct URLs. */
+RDLP_API int rdlp_selection_media_is_hls(const rdlp_selection *selection,
+                                         size_t media_index);
 RDLP_API int64_t rdlp_selection_media_content_length(
     const rdlp_selection *selection, size_t media_index);
 RDLP_API int rdlp_selection_media_fps(const rdlp_selection *selection,

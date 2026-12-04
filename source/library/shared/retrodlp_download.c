@@ -16,7 +16,11 @@
 #include <curl/curl.h>
 
 #include "rdlp_curl.h"
+#include "yt_hls.h"
 #include "yt_mux.h"
+
+#define HLS_PLAYLIST_MAX_BYTES (8u * 1024u * 1024u)
+#define HLS_SEGMENT_MAX_BYTES (128u * 1024u * 1024u)
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -184,6 +188,14 @@ static struct curl_slist *media_headers(const rdlp_selection *selection,
   return list;
 }
 
+static rdlp_error_code download_hls_media(const rdlp_selection *selection,
+                                          size_t media_index,
+                                          const char *destination,
+                                          const rdlp_download_options *options,
+                                          rdlp_download_event_type event_type,
+                                          int64_t *bytes_written,
+                                          rdlp_error *error);
+
 static rdlp_error_code download_media(const rdlp_selection *selection,
                                   size_t media_index, const char *destination,
                                   const rdlp_download_options *options,
@@ -205,6 +217,9 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
               "invalid media download arguments");
     return RDLP_ERROR_INVALID_ARGUMENT;
   }
+  if (rdlp_selection_media_is_hls(selection, media_index))
+    return download_hls_media(selection, media_index, destination, options,
+                              event_type, bytes_written, error);
   if (snprintf(temporary, sizeof(temporary), "%s.part", destination) >=
       (int)sizeof(temporary)) {
     set_error(error, RDLP_ERROR_INVALID_PATH, 0, 0,
@@ -342,6 +357,288 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
               "download storage error");
     return RDLP_ERROR_STORAGE_IO;
   }
+  return RDLP_OK;
+}
+
+typedef struct {
+  unsigned char *data;
+  size_t length;
+  size_t capacity;
+  int failed;
+} memory_sink;
+
+static size_t write_memory(void *contents, size_t size, size_t count,
+                           void *opaque) {
+  memory_sink *sink = (memory_sink *)opaque;
+  size_t incoming;
+  size_t needed;
+  unsigned char *resized;
+  if (count != 0 && size > ((size_t)-1) / count) {
+    sink->failed = 1;
+    return 0;
+  }
+  incoming = size * count;
+  needed = sink->length + incoming;
+  if (needed > sink->capacity) {
+    resized = (unsigned char *)realloc(sink->data, needed);
+    if (resized == NULL) {
+      sink->failed = 1;
+      return 0;
+    }
+    sink->data = resized;
+    sink->capacity = needed;
+  }
+  memcpy(sink->data + sink->length, contents, incoming);
+  sink->length = needed;
+  return incoming;
+}
+
+/* GETs one HTTPS resource into memory with the same transport policy as
+   direct media downloads. Used for HLS playlists and segments. */
+static int hls_fetch(const char *url, struct curl_slist *headers,
+                     const rdlp_download_options *options, size_t maximum,
+                     memory_sink *sink, long *http_status) {
+  CURL *curl;
+  CURLcode code;
+  *http_status = 0;
+  curl = curl_easy_init();
+  if (curl == NULL)
+    return 0;
+  curl_easy_setopt(curl, CURLOPT_URL, url);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+  curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+  curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+  curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+  curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_memory);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+  curl_easy_setopt(
+      curl, CURLOPT_TIMEOUT_MS,
+      options == NULL ||
+              !HAS_FIELD(options, rdlp_download_options,
+                         network_timeout_milliseconds)
+          ? DOWNLOAD_DEFAULT_TIMEOUT_MILLISECONDS
+          : options->network_timeout_milliseconds);
+  if (options != NULL &&
+      HAS_FIELD(options, rdlp_download_options, ca_bundle_path) &&
+      options->ca_bundle_path != NULL)
+    curl_easy_setopt(curl, CURLOPT_CAINFO, options->ca_bundle_path);
+  curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+  code = curl_easy_perform(curl);
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, http_status);
+  curl_easy_cleanup(curl);
+  (void)maximum;
+  return code == CURLE_OK && !sink->failed;
+}
+
+/* Fragmented-MP4 HLS: fetch the media playlist, require an EXT-X-MAP init
+   segment (MPEG-TS playlists are unsupported), then concatenate init plus
+   every segment into the .part file. The result is one fMP4 stream; the
+   adaptive path muxes video and audio into a progressive MP4. */
+static rdlp_error_code download_hls_media(const rdlp_selection *selection,
+                                          size_t media_index,
+                                          const char *destination,
+                                          const rdlp_download_options *options,
+                                          rdlp_download_event_type event_type,
+                                          int64_t *bytes_written,
+                                          rdlp_error *error) {
+  char temporary[PATH_MAX];
+  const char *playlist_url = rdlp_selection_media_url(selection, media_index);
+  struct curl_slist *headers;
+  int headers_valid;
+  int descriptor;
+  struct stat information;
+  FILE *file;
+  int close_failed;
+  int failed;
+  memory_sink playlist;
+  YTHlsPlaylist parsed;
+  char *segment_url;
+  size_t index;
+  long http_status = 0;
+  int64_t total = 0;
+  rdlp_error_code result = RDLP_ERROR_MEDIA_NOT_MP4;
+
+  *bytes_written = 0;
+  memset(&parsed, 0, sizeof(parsed));
+  memset(&playlist, 0, sizeof(playlist));
+  if (playlist_url == NULL || destination == NULL || destination[0] == '\0') {
+    set_error(error, RDLP_ERROR_INVALID_ARGUMENT, 0, 0,
+              "invalid media download arguments");
+    return RDLP_ERROR_INVALID_ARGUMENT;
+  }
+  if (snprintf(temporary, sizeof(temporary), "%s.part", destination) >=
+      (int)sizeof(temporary)) {
+    set_error(error, RDLP_ERROR_INVALID_PATH, 0, 0,
+              "download path is too long");
+    return RDLP_ERROR_INVALID_PATH;
+  }
+  headers = media_headers(selection, media_index, &headers_valid);
+  if (!headers_valid) {
+    set_error(error, RDLP_ERROR_INVALID_ARGUMENT, 0, 0,
+              "invalid media request headers");
+    return RDLP_ERROR_INVALID_ARGUMENT;
+  }
+
+  if (!hls_fetch(playlist_url, headers, options, HLS_PLAYLIST_MAX_BYTES,
+                 &playlist, &http_status)) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    set_error(error, RDLP_ERROR_TRANSPORT_REQUEST_FAILED, http_status, 0,
+              "HLS playlist request failed");
+    return RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
+  }
+  if (http_status < 200 || http_status >= 300 ||
+      playlist.length > HLS_PLAYLIST_MAX_BYTES) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    set_error(error, http_status >= 200 && http_status < 300
+                         ? RDLP_ERROR_MEDIA_NOT_MP4
+                         : RDLP_ERROR_HTTP_STATUS,
+              http_status, 0, "HLS playlist request returned an error");
+    return http_status >= 200 && http_status < 300
+               ? RDLP_ERROR_MEDIA_NOT_MP4
+               : RDLP_ERROR_HTTP_STATUS;
+  }
+  if (!yt_hls_parse_playlist((const char *)playlist.data, playlist.length,
+                             &parsed)) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    yt_hls_playlist_free(&parsed);
+    set_error(error, RDLP_ERROR_MEDIA_NOT_MP4, 0, 0,
+              "HLS playlist could not be parsed");
+    return RDLP_ERROR_MEDIA_NOT_MP4;
+  }
+  if (parsed.segment_count == 0 || !parsed.has_map ||
+      parsed.init_uri == NULL) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    yt_hls_playlist_free(&parsed);
+    set_error(error, RDLP_ERROR_MEDIA_NOT_MP4, 0, 0,
+              "only fragmented MP4 HLS streams are supported");
+    return RDLP_ERROR_MEDIA_NOT_MP4;
+  }
+
+  if (lstat(destination, &information) == 0 ||
+      lstat(temporary, &information) == 0) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    yt_hls_playlist_free(&parsed);
+    set_error(error, RDLP_ERROR_DESTINATION_EXISTS, 0, 0,
+              "destination or partial download already exists");
+    return RDLP_ERROR_DESTINATION_EXISTS;
+  }
+  descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (descriptor < 0) {
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    yt_hls_playlist_free(&parsed);
+    set_error(error, errno == EEXIST ? RDLP_ERROR_DESTINATION_EXISTS
+                                     : RDLP_ERROR_STORAGE_IO,
+              0, 0, "download storage error");
+    return errno == EEXIST ? RDLP_ERROR_DESTINATION_EXISTS
+                           : RDLP_ERROR_STORAGE_IO;
+  }
+  file = fdopen(descriptor, "wb");
+  if (file == NULL) {
+    close(descriptor);
+    unlink(temporary);
+    curl_slist_free_all(headers);
+    free(playlist.data);
+    yt_hls_playlist_free(&parsed);
+    set_error(error, RDLP_ERROR_STORAGE_IO, 0, 0, "download storage error");
+    return RDLP_ERROR_STORAGE_IO;
+  }
+
+  failed = 0;
+  {
+    memory_sink chunk;
+    memset(&chunk, 0, sizeof(chunk));
+    segment_url = yt_hls_resolve_url(playlist_url, parsed.init_uri);
+    if (segment_url == NULL ||
+        !hls_fetch(segment_url, headers, options, HLS_SEGMENT_MAX_BYTES,
+                   &chunk, &http_status) ||
+        chunk.length < 8 || memcmp(chunk.data + 4, "ftyp", 4) != 0) {
+      free(segment_url);
+      free(chunk.data);
+      failed = 1;
+      result = chunk.length != 0 ? RDLP_ERROR_MEDIA_NOT_MP4
+                                 : RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
+    } else {
+      if (fwrite(chunk.data, 1, chunk.length, file) != chunk.length)
+        failed = 1;
+      else
+        total += (int64_t)chunk.length;
+      free(chunk.data);
+      free(segment_url);
+    }
+  }
+  for (index = 0; !failed && index < parsed.segment_count; ++index) {
+    memory_sink chunk;
+    memset(&chunk, 0, sizeof(chunk));
+    if (cancelled(options)) {
+      failed = 1;
+      result = RDLP_ERROR_CANCELLED;
+      break;
+    }
+    segment_url = yt_hls_resolve_url(playlist_url, parsed.segments[index]);
+    if (segment_url == NULL ||
+        !hls_fetch(segment_url, headers, options, HLS_SEGMENT_MAX_BYTES,
+                   &chunk, &http_status) ||
+        http_status < 200 || http_status >= 300) {
+      free(segment_url);
+      free(chunk.data);
+      failed = 1;
+      result = http_status >= 400 ? RDLP_ERROR_HTTP_STATUS
+                                  : RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
+      break;
+    }
+    free(segment_url);
+    if (chunk.length != 0 &&
+        fwrite(chunk.data, 1, chunk.length, file) != chunk.length) {
+      free(chunk.data);
+      failed = 1;
+      result = RDLP_ERROR_STORAGE_IO;
+      break;
+    }
+    free(chunk.data);
+    total += (int64_t)chunk.length;
+    emit_event(options, event_type, destination, (uint64_t)total, 0U);
+  }
+  close_failed = fflush(file) != 0 || fsync(descriptor) != 0;
+  if (fclose(file) != 0)
+    close_failed = 1;
+  curl_slist_free_all(headers);
+  free(playlist.data);
+  yt_hls_playlist_free(&parsed);
+  if (failed || close_failed) {
+    unlink(temporary);
+    if (result == RDLP_ERROR_CANCELLED)
+      set_error(error, RDLP_ERROR_CANCELLED, http_status, 0,
+                "operation cancelled");
+    else
+      set_error(error, RDLP_ERROR_STORAGE_IO, http_status, 0,
+                close_failed ? "download storage error"
+                             : "HLS segment download failed");
+    return result == RDLP_ERROR_CANCELLED ? RDLP_ERROR_CANCELLED
+                                          : RDLP_ERROR_STORAGE_IO;
+  }
+  if (link(temporary, destination) != 0 || unlink(temporary) != 0) {
+    unlink(temporary);
+    set_error(error, RDLP_ERROR_STORAGE_IO, 0, 0, "download storage error");
+    return RDLP_ERROR_STORAGE_IO;
+  }
+  *bytes_written = total;
+  set_error(error, RDLP_OK, 0, 0, "success");
   return RDLP_OK;
 }
 

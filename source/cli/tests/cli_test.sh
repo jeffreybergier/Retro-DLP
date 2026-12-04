@@ -75,12 +75,12 @@ printf '%s\n' "$help_output" | grep -q -- '-f, --format FORMAT' || \
   fail "--help did not document --format"
 printf '%s\n' "$help_output" | grep -q -- '-t, --preset-alias PRESET' || \
   fail "--help did not document --preset-alias"
-printf '%s\n' "$help_output" | grep -q -- 'low=18' || \
+printf '%s\n' "$help_output" | grep -q -- 'low=134+140/133+140$' || \
   fail "--help did not document the low preset"
-printf '%s\n' "$help_output" | grep -q -- 'med=136+140/135+140/18$' || \
+printf '%s\n' "$help_output" | grep -q -- 'med=136+140/135+140$' || \
   fail "--help did not document the med preset"
 printf '%s\n' "$help_output" | \
-  grep -q -- 'high=137+140/136+140/135+140/18$' || \
+  grep -q -- 'high=137+140/136+140$' || \
   fail "--help did not document the high preset"
 printf '%s\n' "$help_output" | grep -q -- '-F, --list-formats' || \
   fail "--help did not document --list-formats"

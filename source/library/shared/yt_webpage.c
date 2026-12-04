@@ -154,7 +154,7 @@ char *yt_webpage_player_url_from_document(cJSON *document) {
 YTStatus yt_webpage_load_mweb_bootstrap(YTHttpSession *session,
                                         YTAccountContext *account,
                                         const char *video_id,
-                                        YTInnertubeClient *client,
+                                        char **mweb_client_version,
                                         int *signature_timestamp,
                                         char **player_url) {
   char watch_url[96];
@@ -163,6 +163,7 @@ YTStatus yt_webpage_load_mweb_bootstrap(YTHttpSession *session,
   char *client_version;
   char *relative_player_url;
 
+  *mweb_client_version = NULL;
   *signature_timestamp = 0;
   *player_url = NULL;
   if (snprintf(watch_url, sizeof(watch_url),
@@ -199,16 +200,15 @@ YTStatus yt_webpage_load_mweb_bootstrap(YTHttpSession *session,
     return YT_ERR_OUT_OF_MEMORY;
   }
 
-  if (client_version == NULL ||
-      !yt_copy_field(client->version, sizeof(client->version), client_version) ||
-      *signature_timestamp == 0 || *player_url == NULL) {
+  if (client_version == NULL || *signature_timestamp == 0 ||
+      *player_url == NULL) {
     free(client_version);
     free(*player_url);
     *player_url = NULL;
     yt_http_response_free(&response);
     return YT_ERR_INVALID_RESPONSE;
   }
-  free(client_version);
+  *mweb_client_version = client_version;
   yt_http_response_free(&response);
   return YT_OK;
 }

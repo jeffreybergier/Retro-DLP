@@ -579,8 +579,8 @@ static YTStatus collect_format_inventory(cJSON *document,
       format_candidate_free(&candidate);
     }
   }
-  if (result->format_count == 0)
-    return YT_ERR_NO_PROGRESSIVE_MP4;
+  /* An empty inventory is allowed (SABR-era responses may carry only an
+     HLS manifest); stream selection still reports the precise error. */
   qsort(result->formats, result->format_count, sizeof(*result->formats),
         compare_format_info);
   return YT_OK;

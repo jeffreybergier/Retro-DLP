@@ -268,19 +268,26 @@ static void download_callback(const rdlp_download_event *event,void *context) {
 }
 + (NSArray *)qualityFormats;
 {
+  /* Progressive itag 18 left YouTube responses (2026-12). Presets are
+     adaptive H.264 + AAC 140 chains; the resolver falls back to HLS when
+     a response carries no direct-URL formats. */
   if(RDLP_isIOSApp())
-    return [NSArray arrayWithObjects:@"18",@"136+140/135+140/18",@"137+140/136+140/135+140/18",nil];
+    return [NSArray arrayWithObjects:@"134+140/133+140",@"136+140/135+140",@"137+140/136+140",nil];
   /* Keep the Mac presets within older PowerPC playback capabilities. */
-  return [NSArray arrayWithObjects:@"18",@"135+140/18",@"136+140/135+140/18",nil];
+  return [NSArray arrayWithObjects:@"134+140/133+140",@"135+140",@"136+140/135+140",nil];
 }
 + (NSString *)qualityLabelForFormat:(NSString *)format;
 {
   if(![format length]) return @"";
   NSUInteger index=[[self qualityFormats] indexOfObject:format];
-  /* Label resolved exact formats using the current platform's presets. */
+  /* Label resolved exact formats and pre-2026 chains using the current
+     platform's presets so historic library rows keep friendly quality names. */
   if(index==NSNotFound && !RDLP_isIOSApp() && [format isEqualToString:@"135+140"]) index=1;
   if(index==NSNotFound && [format isEqualToString:@"136+140"]) index=RDLP_isIOSApp()?1:2;
   if(index==NSNotFound && [format isEqualToString:@"137+140"]) index=2;
+  if(index==NSNotFound && [format isEqualToString:@"18"]) index=0;
+  if(index==NSNotFound && [format isEqualToString:@"136+140/135+140/18"]) index=1;
+  if(index==NSNotFound && [format isEqualToString:@"137+140/136+140/135+140/18"]) index=2;
   NSArray *names=[NSArray arrayWithObjects:NSLocalizedString(@"Low", nil),NSLocalizedString(@"Med", nil),NSLocalizedString(@"High", nil),nil];
   return index==NSNotFound?NSLocalizedString(@"Custom", nil):[names objectAtIndex:index];
 }
@@ -338,7 +345,7 @@ static void download_callback(const rdlp_download_event *event,void *context) {
 + (NSString *)preferredFormat;
 {
   NSString *format=[[NSUserDefaults standardUserDefaults] stringForKey:@"downloadFormat"];
-  return format && rdlp_format_expression_valid([format UTF8String])?format:@"18";
+  return format && rdlp_format_expression_valid([format UTF8String])?format:[[self qualityFormats] objectAtIndex:0];
 }
 + (BOOL)validFormat:(NSString *)format;
 { return format && rdlp_format_expression_valid([format UTF8String]); }

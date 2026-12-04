@@ -32,7 +32,8 @@ CORE_SOURCES := source/library/shared/retrodlp.c \
 	source/library/shared/yt_playlist.c source/library/shared/yt_session.c \
 	source/library/shared/yt_util.c source/library/shared/yt_webpage.c \
 	source/library/shared/yt_cache.c source/library/shared/yt_crypto.c source/library/shared/yt_cookies.c \
-	source/library/shared/yt_ejs.c source/library/shared/yt_ejs_assets.c
+	source/library/shared/yt_ejs.c source/library/shared/yt_ejs_assets.c \
+	source/library/shared/yt_hls.c
 DOWNLOAD_SOURCES := source/library/shared/retrodlp_download.c source/library/shared/yt_mux.c
 SHARED_SOURCES := $(CLI_SOURCES) $(CORE_SOURCES) $(DOWNLOAD_SOURCES)
 TEST_SOURCES := \
@@ -42,6 +43,7 @@ TEST_SOURCES := \
 	source/library/shared/tests/ejs_test.c source/library/shared/tests/ejs_test_data.c \
 	source/cli/tests/self_test.c source/cli/tests/self_test_data.c \
 	source/cli/tests/playlist_metadata_test.c \
+	source/library/shared/tests/hls_test.c \
 	source/library/shared/tests/yt_formats_test_support.c
 MACOS_COMMON_SOURCES := $(CLI_SOURCES)
 IOS_COMMON_SOURCES := $(CLI_SOURCES)

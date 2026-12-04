@@ -11,7 +11,8 @@ CORE_SOURCES := $(PROJECT_ROOT)/source/library/shared/retrodlp.c \
 	$(PROJECT_ROOT)/source/library/shared/yt_playlist.c $(PROJECT_ROOT)/source/library/shared/yt_session.c \
 	$(PROJECT_ROOT)/source/library/shared/yt_util.c $(PROJECT_ROOT)/source/library/shared/yt_webpage.c \
 	$(PROJECT_ROOT)/source/library/shared/yt_cache.c $(PROJECT_ROOT)/source/library/shared/yt_crypto.c $(PROJECT_ROOT)/source/library/shared/yt_cookies.c \
-	$(PROJECT_ROOT)/source/library/shared/yt_ejs.c $(PROJECT_ROOT)/source/library/shared/yt_ejs_assets.c
+	$(PROJECT_ROOT)/source/library/shared/yt_ejs.c $(PROJECT_ROOT)/source/library/shared/yt_ejs_assets.c \
+	$(PROJECT_ROOT)/source/library/shared/yt_hls.c
 DOWNLOAD_SOURCES := $(PROJECT_ROOT)/source/library/shared/retrodlp_download.c $(PROJECT_ROOT)/source/library/shared/yt_mux.c
 SHARED_SOURCES := $(CLI_SOURCES) $(CORE_SOURCES) $(DOWNLOAD_SOURCES)
 CJSON_DIR := $(PROJECT_ROOT)/source/deps/cJSON

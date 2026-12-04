@@ -42,15 +42,22 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
 - `retro-dlp -t low|med|high VIDEO` selects presets; `-F` lists formats;
   `-f '137+599/137+140/136+140'` tries exact alternatives in order. `+`
   combines video and audio, `/` separates alternatives, and the default is
-  `22/18`. `--dump-json` prints metadata; `--simulate` resolves without
+  the `low` preset (progressive itag 18/22 left YouTube; presets are adaptive
+  `134+140`-style chains). `--dump-json` prints metadata; `--simulate` resolves without
   writing; `--flat-playlist [-j] PLAYLIST` lists entries without per-video
   resolution. `--cookies FILE` and `--cookies-default` use Netscape cookies;
   the default path is `~/.retro-dlp/cookies.txt`. `assets install` provisions
   EJS assets. CLI ZIPs require `retro-dlp` and `cacert.pem` together.
-- The implementation identifies as YouTube `mweb`. It does not generate PO
-  tokens or support WebM, VP9, AV1, Opus, transcoding, or yt-dlp selectors.
-  Higher-quality requests may fail with HTTP 403. Keep credentials, downloaded
-  EJS assets, SDK archives, and build outputs out of Git.
+- The implementation tries an ordered Innertube client chain
+  (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`, mirroring the
+  yt-dlp 2026.10.26 rotation) until a client yields usable formats, then
+  falls back to the response's HLS manifest when it carries fragmented-MP4
+  H.264/AAC playlists; MPEG-TS playlists are unsupported. Account cookies
+  (Premium) are sent with every client; YouTube's GVS PO-token policy
+  exempts Premium subscribers, so no PO tokens are generated. WebM, VP9,
+  AV1, Opus, transcoding, and yt-dlp selectors remain unsupported.
+  Higher-quality requests may fail with HTTP 403. Keep credentials,
+  downloaded EJS assets, SDK archives, and build outputs out of Git.
 - Release configuration is `.altivec-release.json`; automation is
   `.github/workflows/release.yml`. Compose defaults to `ghcr.io/jeffreybergier/altivec-intelligence:latest`;
   set `ALTIVEC_IMAGE=altivec-intelligence:local` to use a local build instead. From a clean committed checkout, use

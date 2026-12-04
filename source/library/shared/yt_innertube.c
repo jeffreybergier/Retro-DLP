@@ -13,18 +13,49 @@
 #define YT_CLIENT_NAME_ID "2"
 #define YT_CLIENT_VERSION "2.20260708.05.00"
 #define YT_USER_AGENT YT_INNERTUBE_DEFAULT_USER_AGENT
-YTStatus yt_innertube_load_client(YTInnertubeClient *client) {
-  if (client == NULL)
+
+/* Client contexts transcribed from yt-dlp 2026.10.26
+   yt_dlp/extractor/youtube/_base.py (INNERTUBE_CLIENTS). visionos needs no
+   player JavaScript (REQUIRE_JS_PLAYER False); tv_samsung and web_safari
+   accept account cookies (SUPPORTS_COOKIES True). */
+static const YTInnertubeClient yt_client_chain[] = {
+    {"VISIONOS", "101", "1.02",
+     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+     "Apple", "RealityDevice17,1", "visionOS", "26.5.23O471"},
+    {"TVHTML5", "7", "5.20260707",
+     "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 "
+     "(KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+     "Samsung", "UKS9800", "Tizen", "2.4.0"},
+    {"WEB", "1", "2.20260708.00.00",
+     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)",
+     "", "", "", ""},
+    {"MWEB", "2", "2.20260708.05.00", YT_USER_AGENT, "", "", "", ""},
+};
+#define YT_CLIENT_CHAIN_COUNT \
+  (sizeof(yt_client_chain) / sizeof(yt_client_chain[0]))
+
+size_t yt_innertube_client_count(void) { return YT_CLIENT_CHAIN_COUNT; }
+
+YTStatus yt_innertube_client_at(size_t index, YTInnertubeClient *client) {
+  if (client == NULL || index >= YT_CLIENT_CHAIN_COUNT)
     return YT_ERR_INVALID_RESPONSE;
-  memset(client, 0, sizeof(*client));
-  if (!yt_copy_field(client->name, sizeof(client->name), YT_CLIENT_NAME) ||
-      !yt_copy_field(client->id, sizeof(client->id), YT_CLIENT_NAME_ID) ||
-      !yt_copy_field(client->version, sizeof(client->version),
-                     YT_CLIENT_VERSION) ||
-      !yt_copy_field(client->user_agent, sizeof(client->user_agent),
-                     YT_USER_AGENT))
-    return YT_ERR_INVALID_RESPONSE;
+  *client = yt_client_chain[index];
   return YT_OK;
+}
+
+void yt_innertube_chain_identity(YTInnertubeClient *client) {
+  if (client == NULL)
+    return;
+  memset(client, 0, sizeof(*client));
+  yt_copy_field(client->name, sizeof(client->name), "client-chain");
+  yt_copy_field(client->id, sizeof(client->id), "0");
+  yt_copy_field(client->version, sizeof(client->version), "2");
+}
+
+YTStatus yt_innertube_load_client(YTInnertubeClient *client) {
+  return yt_innertube_client_at(0, client);
 }
 
 static cJSON *create_player_request(const char *video_id,
@@ -54,6 +85,17 @@ static cJSON *create_player_request(const char *video_id,
                               configured_client->version) ||
       !cJSON_AddStringToObject(client, "userAgent",
                               configured_client->user_agent) ||
+      (configured_client->device_make[0] != '\0' &&
+       !cJSON_AddStringToObject(client, "deviceMake",
+                                configured_client->device_make)) ||
+      (configured_client->device_model[0] != '\0' &&
+       !cJSON_AddStringToObject(client, "deviceModel",
+                                configured_client->device_model)) ||
+      (configured_client->os_name[0] != '\0' &&
+       !cJSON_AddStringToObject(client, "osName", configured_client->os_name)) ||
+      (configured_client->os_version[0] != '\0' &&
+       !cJSON_AddStringToObject(client, "osVersion",
+                                configured_client->os_version)) ||
       !cJSON_AddStringToObject(client, "hl", "en") ||
       !cJSON_AddStringToObject(client, "timeZone", "UTC") ||
       !cJSON_AddNumberToObject(client, "utcOffsetMinutes", 0) ||

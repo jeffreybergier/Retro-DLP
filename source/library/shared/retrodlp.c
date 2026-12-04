@@ -762,6 +762,11 @@ const char *rdlp_selection_media_mime_type(const rdlp_selection *selection,
   const YTMediaRequest *media = media_at(selection, media_index);
   return media == NULL ? NULL : media->mime_type;
 }
+int rdlp_selection_media_is_hls(const rdlp_selection *selection,
+                                size_t media_index) {
+  const YTMediaRequest *media = media_at(selection, media_index);
+  return media == NULL ? 0 : media->hls;
+}
 int rdlp_selection_media_itag(const rdlp_selection *selection,
                               size_t media_index) {
   const YTMediaRequest *media = media_at(selection, media_index);

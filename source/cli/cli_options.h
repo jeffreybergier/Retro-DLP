@@ -3,9 +3,12 @@
 
 #include <stddef.h>
 
-#define CLI_PRESET_LOW_FORMAT "18"
-#define CLI_PRESET_MED_FORMAT "136+140/135+140/18"
-#define CLI_PRESET_HIGH_FORMAT "137+140/136+140/135+140/18"
+/* Progressive itag 18 is gone from YouTube responses (2026-12); presets use
+   adaptive H.264 video plus AAC 140 and no longer end in a progressive
+   fallback. The resolver adds an HLS fallback when direct formats vanish. */
+#define CLI_PRESET_LOW_FORMAT "134+140/133+140"
+#define CLI_PRESET_MED_FORMAT "136+140/135+140"
+#define CLI_PRESET_HIGH_FORMAT "137+140/136+140"
 
 typedef enum {
   CLI_ACTION_RUN = 0,

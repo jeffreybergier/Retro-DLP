@@ -55,6 +55,9 @@ typedef struct {
   int audio_channels;
   int64_t expires_unix;
   int64_t content_length;
+  /* 1 when url names an HLS media playlist (fragmented MP4) instead of a
+     direct media URL. Downloads then fetch init and segment URIs. */
+  int hls;
 } YTMediaRequest;
 
 typedef struct {
