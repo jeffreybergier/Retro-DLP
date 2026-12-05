@@ -528,7 +528,7 @@ static int resolve_argument(const CLIOptions *cli, const char *cookie_file,
   memset(&error, 0, sizeof(error));
   options.struct_size = sizeof(options);
   options.format_expression = cli->format_expression == NULL
-                                  ? CLI_PRESET_LOW_FORMAT
+                                  ? CLI_PRESET_MED_FORMAT
                                   : cli->format_expression;
   options.cookie_file = cookie_file;
   options.include_format_inventory = cli->list_formats;

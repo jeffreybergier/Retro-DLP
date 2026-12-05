@@ -42,8 +42,8 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
 - `retro-dlp -t low|med|high VIDEO` selects presets; `-F` lists formats;
   `-f '137+599/137+140/136+140'` tries exact alternatives in order. `+`
   combines video and audio, `/` separates alternatives, and the default is
-  the `low` preset (progressive itag 18/22 left YouTube; presets are adaptive
-  `134+140`-style chains). `--dump-json` prints metadata; `--simulate` resolves without
+  the `med` preset. CLI, iOS, and macOS share one unified ladder where every
+  tier includes all lower tiers plus legacy `18` as `/` fallbacks. `--dump-json` prints metadata; `--simulate` resolves without
   writing; `--flat-playlist [-j] PLAYLIST` lists entries without per-video
   resolution. `--cookies FILE` and `--cookies-default` use Netscape cookies;
   the default path is `~/.retro-dlp/cookies.txt`. `assets install` provisions

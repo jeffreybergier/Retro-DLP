@@ -99,7 +99,7 @@ static void testSharedVideoRows(NSString *base) {
     metadataRequire([[RDLPLibrary qualityLabelForFormat:format] isEqualToString:[labels objectAtIndex:i]],@"Compact presets omit fallback expressions");
     metadataRequire([[RDLPLibrary qualityDetailForFormat:format] rangeOfString:format].location!=NSNotFound,@"Preset inspection preserves the complete fallback expression");
   }
-  metadataRequire([[RDLPLibrary qualityLabelForFormat:@"136+140"] isEqualToString:RDLP_isIOSApp()?@"Med":@"High"] && [[RDLPLibrary qualityLabelForFormat:@"137+140"] isEqualToString:@"High"],@"Resolved formats use platform-specific preset names");
+  metadataRequire([[RDLPLibrary qualityLabelForFormat:@"136+140"] isEqualToString:@"Med"] && [[RDLPLibrary qualityLabelForFormat:@"137+140"] isEqualToString:@"High"],@"Resolved formats use the unified preset names");
   metadataRequire([[RDLPLibrary qualityLabelForFormat:@"135+140"] isEqualToString:RDLP_isIOSApp()?@"Custom":@"Med"],@"Resolved 480p is Medium on Mac and custom on iOS");
   metadataRequire([[RDLPLibrary qualityLabelForFormat:@"135+599"] isEqualToString:@"Custom"] && [[RDLPLibrary qualityDetailForFormat:@"135+599"] isEqualToString:@"Custom (135+599)"],@"Custom labels stay compact while inspection identifies the exact format");
   metadataRequire(![[RDLPLibrary qualityLabelForFormat:nil] length] && ![[RDLPLibrary qualityDetailForFormat:@""] length],@"Absent formats have no fabricated quality label");
