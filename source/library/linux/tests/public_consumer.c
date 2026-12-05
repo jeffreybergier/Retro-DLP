@@ -403,6 +403,168 @@ finished:
   return passed;
 }
 
+typedef struct {
+  int scenario;
+  int anonymous_players;
+  int authenticated_players;
+  int manifests;
+  int order_ok;
+} ladder_fixture;
+
+static rdlp_error_code ladder_send(void *opaque,
+                                  const rdlp_transport_request *request,
+                                  rdlp_transport_response *response,
+                                  rdlp_error *error) {
+#define FIXTURE_PREFIX "{\"playabilityStatus\":{\"status\":\"OK\"}," \
+    "\"videoDetails\":{\"videoId\":\"YE7VzlLtp-4\",\"title\":"
+#define FIXTURE_FORMAT(ITAG, HEIGHT) \
+    "\"streamingData\":{\"formats\":[{\"itag\":" ITAG ",\"height\":" HEIGHT "," \
+    "\"url\":\"https://fixture.googlevideo.com/" ITAG "\"," \
+    "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\"}]}}"
+  static const char low[] = FIXTURE_PREFIX "\"Low\"}," FIXTURE_FORMAT("18", "360");
+  static const char mid[] = FIXTURE_PREFIX "\"Mid\"}," FIXTURE_FORMAT("22", "720");
+  static const char empty[] = FIXTURE_PREFIX "\"Empty\"}}";
+  static const char challenged[] = FIXTURE_PREFIX "\"Challenged\"},"
+      "\"streamingData\":{\"formats\":[{\"itag\":22,\"height\":720,"
+      "\"url\":\"https://fixture.googlevideo.com/22?n=challenge\","
+      "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\"},"
+      "{\"itag\":18,\"height\":360,\"url\":\"https://fixture.googlevideo.com/18\","
+      "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\"}]}}";
+  static const char unplayable[] =
+      "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\"}}";
+  static const char hls[] = FIXTURE_PREFIX "\"HLS\"},\"streamingData\":{"
+      "\"hlsManifestUrl\":\"https://fixture.googlevideo.com/master.m3u8\"}}";
+  static const char master[] = "#EXTM3U\n"
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,"
+      "CODECS=\"avc1.64001f,mp4a.40.5\"\nmedia.m3u8\n"
+      "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,"
+      "CODECS=\"avc1.64001f\"\nvideo-only.m3u8\n";
+  ladder_fixture *fixture = (ladder_fixture *)opaque;
+  const char *data;
+  size_t i;
+  int authorized = 0;
+  (void)error;
+  for (i = 0; i < request->header_count; ++i) {
+    if (strcmp(request->headers[i].name, "Authorization") == 0)
+      authorized = 1;
+    if (strcmp(request->headers[i].name, "Cookie") == 0 && !authorized &&
+        fixture->anonymous_players < 4)
+      fixture->order_ok = 0;
+  }
+  response->http_status = 200;
+  if (strstr(request->url, "/watch?") != NULL) {
+    data = "{}";
+  } else if (strstr(request->url, "/master.m3u8") != NULL) {
+    ++fixture->manifests;
+    data = master;
+  } else if (strstr(request->url, "/youtubei/v1/player") != NULL) {
+    if (authorized) {
+      ++fixture->authenticated_players;
+      if (fixture->anonymous_players != 4)
+        fixture->order_ok = 0;
+      data = fixture->scenario == 1 ? mid : empty;
+      if (fixture->scenario == 4)
+        response->http_status = 429;
+    } else {
+      ++fixture->anonymous_players;
+      if (fixture->authenticated_players != 0)
+        fixture->order_ok = 0;
+      if (fixture->scenario == 3)
+        data = fixture->anonymous_players == 1 ? hls : empty;
+      else if (fixture->scenario == 7)
+        data = fixture->anonymous_players == 1 ? challenged : empty;
+      else if (fixture->scenario == 8)
+        data = unplayable;
+      else
+        data = (fixture->scenario == 0 || fixture->scenario == 6) &&
+                       fixture->anonymous_players == 2 ? mid : low;
+    }
+  } else {
+    return RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
+  }
+  response->data = data;
+  response->data_length = strlen(data);
+  return RDLP_OK;
+#undef FIXTURE_PREFIX
+#undef FIXTURE_FORMAT
+}
+
+static int resolver_ladder_test(void) {
+  static const char cookies[] = "# Netscape HTTP Cookie File\n"
+      ".youtube.com\tTRUE\t/\tTRUE\t4102444800\tLOGIN_INFO\tfixture\n"
+      ".youtube.com\tTRUE\t/\tTRUE\t4102444800\tSAPISID\tsecret\n";
+  static const struct {
+    const char *expression;
+    const char *format;
+    const char *title;
+    int anonymous_players;
+    int authenticated_players;
+    int hls;
+  } cases[] = {
+      {"22/18", "22", "Mid", 2, 0, 0},
+      {"22/18", "22", "Mid", 4, 1, 0},
+      {"137+140/22/18", "18", "Low", 4, 4, 0},
+      {"22/18", "hls", "HLS", 4, 0, 1},
+      {"22/18", "18", "Low", 4, 1, 0},
+      {"18/22", "18", "Low", 1, 0, 0},
+      {"137+140/22/18", "22", "Mid", 4, 4, 0},
+      {"22/18", "18", "Challenged", 4, 0, 0},
+      {"22/18", NULL, NULL, 4, 0, 0},
+  };
+  size_t i;
+  for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ladder_fixture fixture = {0, 0, 0, 0, 1};
+    rdlp_transport transport = {0};
+    rdlp_config config = {0};
+    rdlp_resolve_options options = {0};
+    rdlp_context *context = NULL;
+    rdlp_selection *selection = NULL;
+    rdlp_error error = {0};
+    int passed;
+    fixture.scenario = (int)i;
+    transport.struct_size = sizeof(transport);
+    transport.send = ladder_send;
+    transport.context = &fixture;
+    config.struct_size = sizeof(config);
+    config.transport = &transport;
+    options.struct_size = sizeof(options);
+    options.format_expression = cases[i].expression;
+    if (!cases[i].hls && i < 7) {
+      options.cookie_data = cookies;
+      options.cookie_data_length = sizeof(cookies) - 1;
+    }
+    options.include_format_inventory = 1;
+    error.struct_size = sizeof(error);
+    passed = rdlp_context_create(&config, &context, &error) == RDLP_OK;
+    if (passed && cases[i].format == NULL) {
+      passed = rdlp_resolve_video(context, "YE7VzlLtp-4", &options, &selection,
+                                  &error) == RDLP_ERROR_VIDEO_UNAVAILABLE &&
+               selection == NULL;
+    } else if (passed) {
+      passed = rdlp_resolve_video(context, "YE7VzlLtp-4", &options, &selection,
+                                  &error) == RDLP_OK && selection != NULL &&
+        strcmp(rdlp_selection_format_id(selection), cases[i].format) == 0 &&
+        strcmp(rdlp_selection_title(selection), cases[i].title) == 0 &&
+        rdlp_selection_media_count(selection) == 1 &&
+        rdlp_selection_media_is_hls(selection, 0) == cases[i].hls &&
+        (!cases[i].hls || (rdlp_selection_media_height(selection, 0) == 720 &&
+         strcmp(rdlp_selection_media_url(selection, 0),
+                "https://fixture.googlevideo.com/media.m3u8") == 0));
+    }
+    passed = passed && fixture.manifests == cases[i].hls && fixture.order_ok &&
+        fixture.anonymous_players == cases[i].anonymous_players &&
+        fixture.authenticated_players == cases[i].authenticated_players;
+    rdlp_selection_destroy(selection);
+    rdlp_context_destroy(context);
+    if (!passed) {
+      fprintf(stderr, "FAIL: resolver ladder fixture %lu: %s\n",
+              (unsigned long)i, error.message);
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int additive_transport_struct_test(void) {
   rdlp_transport transport;
   rdlp_config config;
@@ -706,6 +868,8 @@ int main(void) {
             "FAIL: independent contexts, injected clock, or explicit cache\n");
     return 1;
   }
+  if (!resolver_ladder_test())
+    return 1;
   if (!additive_transport_struct_test()) {
     fprintf(stderr, "FAIL: additive transport structure contract\n");
     return 1;

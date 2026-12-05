@@ -18,5 +18,10 @@ YTStatus yt_formats_select_exact(YTHttpSession *session, cJSON *document,
                                  const YTInnertubeClient *client,
                                  const char *format_expression,
                                  YTMediaSelection *result, int *matched_rung);
+/* Only consider rungs before limit; direct_only skips URL challenges. */
+YTStatus yt_formats_select_exact_before(
+    YTHttpSession *session, cJSON *document, const char *player_source,
+    const YTInnertubeClient *client, const char *format_expression,
+    int limit, int direct_only, YTMediaSelection *result, int *matched_rung);
 
 #endif

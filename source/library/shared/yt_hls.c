@@ -195,8 +195,12 @@ int yt_hls_parse_master(const char *text, size_t length,
         free(value);
         if (media->uri != NULL && media->uri[0] != '\0')
           ++*audio_count;
-        else
-          yt_hls_medias_free(media, 1);
+        else {
+          free(media->uri);
+          free(media->group_id);
+          free(media->name);
+          free(media->codecs);
+        }
       }
       free(type);
       continue;
@@ -327,9 +331,10 @@ static int mime_contains(const char *haystack, const char *needle) {
   return haystack != NULL && strstr(haystack, needle) != NULL;
 }
 
+/* A compatible variant may have either in-band AAC or a separate audio
+   rendition. The downloader still requires fragmented MP4. */
 static int hls_stream_is_video_candidate(const YTHlsStream *stream) {
-  return mime_contains(stream->codecs, "avc1.") &&
-         !mime_contains(stream->codecs, "mp4a.") && stream->height > 0;
+  return mime_contains(stream->codecs, "avc1.") && stream->height > 0;
 }
 
 static int hls_stream_is_better(const YTHlsStream *candidate,
@@ -378,6 +383,7 @@ YTStatus yt_hls_try_selection(YTHttpSession *session, cJSON *document,
   YTHlsMedia *audio;
   int video_width;
   int video_height;
+  int video_has_audio;
   char *video_playlist;
   char *audio_playlist;
   char *format_id;
@@ -405,38 +411,52 @@ YTStatus yt_hls_try_selection(YTHttpSession *session, cJSON *document,
   }
   if (!yt_hls_parse_master((const char *)response.data, response.length,
                            &streams, &stream_count, &audios, &audio_count)) {
+    yt_hls_streams_free(streams, stream_count);
+    yt_hls_medias_free(audios, audio_count);
     yt_http_response_free(&response);
     return YT_ERR_OUT_OF_MEMORY;
   }
   video = NULL;
-  for (index = 0; index < stream_count; ++index) {
-    if (hls_stream_is_video_candidate(&streams[index]) &&
-        hls_stream_is_better(&streams[index], video, max_height))
-      video = &streams[index];
-  }
   audio = NULL;
-  if (video != NULL && video->audio_group != NULL) {
-    for (index = 0; index < audio_count; ++index) {
-      if (audios[index].group_id != NULL &&
-          strcmp(audios[index].group_id, video->audio_group) == 0 &&
-          hls_audio_is_better(&audios[index], audio))
-        audio = &audios[index];
+  for (index = 0; index < stream_count; ++index) {
+    YTHlsStream *candidate = &streams[index];
+    YTHlsMedia *candidate_audio = NULL;
+    size_t i;
+    if (!hls_stream_is_video_candidate(candidate) ||
+        !hls_stream_is_better(candidate, video, max_height))
+      continue;
+    if (candidate->audio_group != NULL) {
+      for (i = 0; i < audio_count; ++i) {
+        if (audios[i].group_id != NULL &&
+            strcmp(audios[i].group_id, candidate->audio_group) == 0 &&
+            hls_audio_is_better(&audios[i], candidate_audio))
+          candidate_audio = &audios[i];
+      }
+      if (candidate_audio == NULL)
+        continue;
+    } else if (!mime_contains(candidate->codecs, "mp4a.")) {
+      continue;
     }
+    video = candidate;
+    audio = candidate_audio;
   }
-  if (video == NULL || audio == NULL) {
+  if (video == NULL) {
     yt_hls_streams_free(streams, stream_count);
     yt_hls_medias_free(audios, audio_count);
     yt_http_response_free(&response);
     return YT_ERR_NO_PROGRESSIVE_MP4;
   }
+  video_has_audio = audio == NULL;
   video_playlist = yt_hls_resolve_url(master_url, video->uri);
-  audio_playlist = yt_hls_resolve_url(master_url, audio->uri);
+  audio_playlist = video_has_audio
+                       ? NULL
+                       : yt_hls_resolve_url(master_url, audio->uri);
   video_width = video->width;
   video_height = video->height;
   yt_hls_streams_free(streams, stream_count);
   yt_hls_medias_free(audios, audio_count);
   yt_http_response_free(&response);
-  if (video_playlist == NULL || audio_playlist == NULL) {
+  if (video_playlist == NULL || (!video_has_audio && audio_playlist == NULL)) {
     free(video_playlist);
     free(audio_playlist);
     return YT_ERR_OUT_OF_MEMORY;
@@ -454,21 +474,29 @@ YTStatus yt_hls_try_selection(YTHttpSession *session, cJSON *document,
   result->video.width = video_width;
   result->video.height = video_height;
   result->video.hls = 1;
-  result->audio.hls = 1;
-  result->audio.url = audio_playlist;
-  result->audio.mime_type = yt_copy_string("audio/mp4");
-  result->audio.user_agent = yt_copy_string(user_agent);
-  result->audio.itag = 0;
+  if (!video_has_audio) {
+    result->audio.hls = 1;
+    result->audio.url = audio_playlist;
+    result->audio.mime_type = yt_copy_string("audio/mp4");
+    result->audio.user_agent = yt_copy_string(user_agent);
+    result->audio.itag = 0;
+  }
   free(result->format_id);
   result->format_id = NULL;
   if (result->video.mime_type == NULL || result->video.user_agent == NULL ||
-      result->audio.mime_type == NULL || result->audio.user_agent == NULL) {
+      (!video_has_audio && (result->audio.mime_type == NULL ||
+                            result->audio.user_agent == NULL))) {
     yt_media_request_free(&result->video);
     yt_media_request_free(&result->audio);
     return YT_ERR_OUT_OF_MEMORY;
   }
   format_id = yt_copy_string("hls");
+  if (format_id == NULL) {
+    yt_media_request_free(&result->video);
+    yt_media_request_free(&result->audio);
+    return YT_ERR_OUT_OF_MEMORY;
+  }
   result->format_id = format_id;
-  result->adaptive = 1;
+  result->adaptive = !video_has_audio;
   return YT_OK;
 }

@@ -74,6 +74,8 @@ YTEJSConfig yt_http_session_ejs_config(const YTHttpSession *session);
 int yt_http_session_cancelled(const YTHttpSession *session);
 void yt_http_session_diagnostic(const YTHttpSession *session,
                                 YTHttpDiagnostic *diagnostic);
+void yt_http_session_restore_diagnostic(YTHttpSession *session,
+                                        const YTHttpDiagnostic *diagnostic);
 
 YTStatus yt_http_session_post_json(YTHttpSession *session, const char *url,
                                    const char *json,

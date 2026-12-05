@@ -91,11 +91,16 @@ typedef void (*YTProgressCallback)(const char *message, void *opaque);
 #define YT_DEFAULT_MAX_HEIGHT 720
 
 YTStatus yt_extract_video_id(const char *input, char video_id[12]);
+/* Cookie handling is phase-owned: the resolver keeps the HTTP cookie jar
+   empty for the anonymous phase and only loads cookie_file/cookie_data
+   into the jar and account context for the authenticated phase. Callers
+   must not pre-load the session jar for resolution. */
 YTStatus yt_resolver_resolve(
     YTHttpSession *session, const char *input, const char *cookie_file,
+    const void *cookie_data, size_t cookie_data_length,
     int max_height, int try_adaptive, YTMediaSelection *result,
-    const char *format_expression, int list_only,
-    YTProgressCallback progress, void *progress_opaque);
+    const char *format_expression, YTProgressCallback progress,
+    void *progress_opaque);
 int yt_format_expression_valid(const char *expression);
 const char *yt_resolver_user_agent(void);
 void yt_media_request_free(YTMediaRequest *media);

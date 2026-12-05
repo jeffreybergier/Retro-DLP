@@ -581,8 +581,9 @@ static YTStatus collect_format_inventory(cJSON *document,
   }
   /* An empty inventory is allowed (SABR-era responses may carry only an
      HLS manifest); stream selection still reports the precise error. */
-  qsort(result->formats, result->format_count, sizeof(*result->formats),
-        compare_format_info);
+  if (result->format_count > 1)
+    qsort(result->formats, result->format_count, sizeof(*result->formats),
+          compare_format_info);
   return YT_OK;
 }
 
@@ -951,22 +952,42 @@ static char *selection_format_id(const YTFormatAlternative *alternative) {
   return yt_copy_string(buffer);
 }
 
-YTStatus yt_formats_select_exact(
+static int can_skip_failed_challenge(YTStatus status, int direct_only) {
+  switch (status) {
+  case YT_ERR_JS_CHALLENGE: return direct_only;
+  case YT_ERR_EJS_ASSETS_MISSING:
+  case YT_ERR_EJS_ASSETS_CORRUPT:
+  case YT_ERR_EJS_TIMEOUT:
+  case YT_ERR_EJS_EXCEPTION:
+  case YT_ERR_EJS_INVALID_RESULT:
+  case YT_ERR_EJS_SIGNATURE_FAILED:
+  case YT_ERR_EJS_N_TRANSFORM_FAILED: return 1;
+  default: return 0;
+  }
+}
+
+YTStatus yt_formats_select_exact_before(
     YTHttpSession *session, cJSON *document, const char *player_source,
-    const YTInnertubeClient *client,
-    const char *format_expression, YTMediaSelection *result, int *matched_rung) {
+    const YTInnertubeClient *client, const char *format_expression,
+    int limit, int direct_only, YTMediaSelection *result, int *matched_rung) {
   YTFormatAlternative alternatives[YT_MAX_FORMAT_ALTERNATIVES];
-  if (matched_rung != NULL)
-    *matched_rung = -1;
   size_t alternative_count;
   size_t index;
   YTFormatCandidate candidates[2];
   YTMediaRequest solved[2];
   YTStatus status;
+  YTStatus failure = YT_ERR_FORMAT_UNAVAILABLE;
+  const char *playability;
+  if (matched_rung != NULL)
+    *matched_rung = -1;
   if (!parse_format_expression(format_expression, alternatives,
                                &alternative_count))
     return YT_ERR_INVALID_FORMAT;
-  for (index = 0; index < alternative_count; ++index) {
+  playability = yt_json_string(cJSON_GetObjectItemCaseSensitive(
+      document, "playabilityStatus"), "status");
+  if (playability == NULL || strcmp(playability, "OK") != 0)
+    return YT_ERR_UNAVAILABLE;
+  for (index = 0; index < alternative_count && (int)index < limit; ++index) {
     memset(candidates, 0, sizeof(candidates));
     if (alternatives[index].count == 1) {
       status = find_exact_candidate(document, alternatives[index].itags[0],
@@ -976,15 +997,20 @@ YTStatus yt_formats_select_exact(
       status = solve_candidate(session, &candidates[0], player_source, client,
                                &result->video);
       format_candidate_free(&candidates[0]);
+      if (can_skip_failed_challenge(status, direct_only)) {
+        if (failure == YT_ERR_FORMAT_UNAVAILABLE)
+          failure = status;
+        continue;
+      }
       if (status != YT_OK)
         return status;
-      if (matched_rung != NULL)
-        *matched_rung = (int)index;
       result->format_id = selection_format_id(&alternatives[index]);
       if (result->format_id == NULL) {
         yt_media_request_free(&result->video);
         return YT_ERR_OUT_OF_MEMORY;
       }
+      if (matched_rung != NULL)
+        *matched_rung = (int)index;
       return YT_OK;
     }
     status = find_exact_candidate(document, alternatives[index].itags[0],
@@ -1011,10 +1037,13 @@ YTStatus yt_formats_select_exact(
                               solved);
     format_candidate_free(&candidates[0]);
     format_candidate_free(&candidates[1]);
+    if (can_skip_failed_challenge(status, direct_only)) {
+      if (failure == YT_ERR_FORMAT_UNAVAILABLE)
+        failure = status;
+      continue;
+    }
     if (status != YT_OK)
       return status;
-    if (matched_rung != NULL)
-      *matched_rung = (int)index;
     result->video = solved[0];
     result->audio = solved[1];
     result->adaptive = 1;
@@ -1024,9 +1053,19 @@ YTStatus yt_formats_select_exact(
       yt_media_request_free(&result->audio);
       return YT_ERR_OUT_OF_MEMORY;
     }
+    if (matched_rung != NULL)
+      *matched_rung = (int)index;
     return YT_OK;
   }
-  return YT_ERR_FORMAT_UNAVAILABLE;
+  return failure;
+}
+
+YTStatus yt_formats_select_exact(
+    YTHttpSession *session, cJSON *document, const char *player_source,
+    const YTInnertubeClient *client, const char *format_expression,
+    YTMediaSelection *result, int *matched_rung) {
+  return yt_formats_select_exact_before(session, document, player_source, client,
+      format_expression, YT_MAX_FORMAT_ALTERNATIVES, 0, result, matched_rung);
 }
 
 YTStatus yt_formats_attach_metadata(cJSON *document, const char *video_id,

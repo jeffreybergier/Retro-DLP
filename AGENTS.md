@@ -49,13 +49,14 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
   the default path is `~/.retro-dlp/cookies.txt`. `assets install` provisions
   EJS assets. CLI ZIPs require `retro-dlp` and `cacert.pem` together.
 - The implementation tries an ordered Innertube client chain
-  (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`, mirroring the
-  yt-dlp 2026.10.26 rotation) until a client yields usable formats, then
-  falls back to the response's HLS manifest when it carries fragmented-MP4
-  H.264/AAC playlists; MPEG-TS playlists are unsupported. Account cookies
-  (Premium) are sent with every client; YouTube's GVS PO-token policy
-  exempts Premium subscribers, so no PO tokens are generated. WebM, VP9,
-  AV1, Opus, transcoding, and yt-dlp selectors remain unsupported.
+  (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`) anonymously,
+  retaining the leftmost usable format alternative across responses. The
+  top alternative ends the search immediately. If it is missing and cookies
+  are configured, an authenticated pass can improve (but not replace with a
+  worse result) the anonymous selection. H.264/AAC HLS is a last resort and
+  requires fragmented MP4; MPEG-TS playlists are unsupported. No PO tokens
+  are generated. WebM, VP9, AV1, Opus, transcoding, and yt-dlp selectors remain
+  unsupported.
   Higher-quality requests may fail with HTTP 403. Keep credentials,
   downloaded EJS assets, SDK archives, and build outputs out of Git.
 - Release configuration is `.altivec-release.json`; automation is

@@ -225,7 +225,10 @@ printf '%s\n' '# Netscape HTTP Cookie File' > "$invalid_cookie_file"
 printf '%s\n' \
   '.youtube.com	TRUE	/	TRUE	4102444800	PREF	hl=en' >> \
   "$invalid_cookie_file"
-if $binary --cookies "$invalid_cookie_file" --dump-json YE7VzlLtp-4 \
+# Account playlist collection requires authentication, so these checks stay
+# offline even though public video resolution now tries anonymous first.
+account_feed=https://www.youtube.com/feed/playlists
+if $binary --cookies "$invalid_cookie_file" --flat-playlist "$account_feed" \
     2>"$error_file"; then
   fail "incomplete authentication cookies returned success"
 fi
@@ -237,13 +240,13 @@ fi
 
 cp "$invalid_cookie_file" "$test_home/.retro-dlp/cookies.txt"
 chmod 600 "$test_home/.retro-dlp/cookies.txt"
-if $binary --cookies-default --dump-json YE7VzlLtp-4 2>"$error_file"; then
+if $binary --cookies-default --flat-playlist "$account_feed" 2>"$error_file"; then
   fail "incomplete default authentication cookies returned success"
 fi
 grep -q '^retro-dlp: RDLP_ERROR_COOKIES_REJECTED (-450)$' \
   "$error_file" || fail "--cookies-default did not use ~/.retro-dlp/cookies.txt"
-if grep -q 'YE7VzlLtp-4.*cookie' "$error_file"; then
-  fail "video ID was misclassified as an explicit cookie path"
+if grep -q 'feed/playlists.*cookie' "$error_file"; then
+  fail "playlist URL was misclassified as an explicit cookie path"
 fi
 
 asset_remove=$($binary assets remove)

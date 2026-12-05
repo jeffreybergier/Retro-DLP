@@ -402,6 +402,11 @@ void yt_http_session_diagnostic(const YTHttpSession *session,
     *diagnostic = session->diagnostic;
 }
 
+void yt_http_session_restore_diagnostic(YTHttpSession *session,
+                                        const YTHttpDiagnostic *diagnostic) {
+  session->diagnostic = *diagnostic;
+}
+
 static size_t write_response(void *contents, size_t size, size_t count,
                              void *opaque) {
   YTWriteBuffer *buffer;

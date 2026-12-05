@@ -560,14 +560,15 @@ rdlp_error_code rdlp_resolve_video(rdlp_context *context, const char *input,
     return started;
   created = (rdlp_selection *)calloc(1, sizeof(*created));
   session = NULL;
-  status = created == NULL
-               ? YT_ERR_OUT_OF_MEMORY
-               : operation_session(context, cookie_file, cookie_data,
-                                   cookie_data_length, &session);
+  /* The resolver installs credentials only if it enters phase two. */
+  status = created == NULL ? YT_ERR_OUT_OF_MEMORY
+                           : operation_session(context, NULL, NULL, 0,
+                                               &session);
   if (status == YT_OK) {
     status = yt_resolver_resolve(
-        session, input, cookie_file, maximum_height, prefer_adaptive,
-        &created->value, format_expression, 0, facade_progress, context);
+        session, input, cookie_file, cookie_data, cookie_data_length,
+        maximum_height, prefer_adaptive, &created->value, format_expression,
+        facade_progress, context);
   }
   if (session != NULL)
     yt_http_session_set_cookies(session, NULL, NULL, 0);
