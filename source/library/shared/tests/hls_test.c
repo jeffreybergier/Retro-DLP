@@ -44,6 +44,22 @@ static const char media_playlist[] =
     "seg-1.m4s\n"
     "#EXT-X-ENDLIST\n";
 
+static const char encrypted_playlist[] =
+    "#EXTM3U\n"
+    "#EXT-X-TARGETDURATION:5\n"
+    "#EXT-X-MAP:URI=\"init.mp4\"\n"
+    "#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.invalid/key\"\n"
+    "#EXTINF:5.005,\n"
+    "seg-0.m4s\n";
+
+static const char byterange_playlist[] =
+    "#EXTM3U\n"
+    "#EXT-X-TARGETDURATION:5\n"
+    "#EXT-X-MAP:URI=\"init.mp4\"\n"
+    "#EXT-X-BYTERANGE:1000@0\n"
+    "#EXTINF:5.005,\n"
+    "seg-0.m4s\n";
+
 static const char ts_playlist[] =
     "#EXTM3U\n"
     "#EXT-X-TARGETDURATION:10\n"
@@ -124,6 +140,24 @@ static int playlist_parsing_tests(void) {
                      "TS media playlist parses");
   failures += expect(!playlist.has_map && playlist.init_uri == NULL,
                      "TS playlist reports no EXT-X-MAP");
+  failures += expect(!playlist.unsupported,
+                     "plain TS playlist is not flagged unsupported");
+  yt_hls_playlist_free(&playlist);
+
+  failures += expect(
+      yt_hls_parse_playlist(encrypted_playlist,
+                            sizeof(encrypted_playlist) - 1, &playlist),
+      "encrypted media playlist parses");
+  failures += expect(playlist.unsupported,
+                     "AES-128 EXT-X-KEY flags the playlist unsupported");
+  yt_hls_playlist_free(&playlist);
+
+  failures += expect(
+      yt_hls_parse_playlist(byterange_playlist,
+                            sizeof(byterange_playlist) - 1, &playlist),
+      "byterange media playlist parses");
+  failures += expect(playlist.unsupported,
+                     "EXT-X-BYTERANGE flags the playlist unsupported");
   yt_hls_playlist_free(&playlist);
   return failures;
 }

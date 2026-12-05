@@ -519,7 +519,7 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
     return RDLP_ERROR_MEDIA_NOT_MP4;
   }
   if (parsed.segment_count == 0 || !parsed.has_map ||
-      parsed.init_uri == NULL) {
+      parsed.init_uri == NULL || parsed.unsupported) {
     curl_slist_free_all(headers);
     free(playlist.data);
     yt_hls_playlist_free(&parsed);

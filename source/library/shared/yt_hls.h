@@ -36,6 +36,7 @@ typedef struct {
   char **segments;
   size_t segment_count;
   int has_map; /* 1 when an EXT-X-MAP tag was present */
+  int unsupported; /* 1 when EXT-X-KEY or EXT-X-BYTERANGE tags appear */
 } YTHlsPlaylist;
 
 /* Master playlist parsing. On success the caller owns the outputs. */

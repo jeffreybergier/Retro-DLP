@@ -263,6 +263,19 @@ int yt_hls_parse_playlist(const char *text, size_t length,
         return 0;
       continue;
     }
+    if (line_has_prefix(line, line_end, "#EXT-X-KEY:")) {
+      char *method = attribute_value(line, line_end, "METHOD");
+      if (method != NULL && strcmp(method, "NONE") != 0)
+        playlist->unsupported = 1;
+      free(method);
+      continue;
+    }
+    if (line_has_prefix(line, line_end, "#EXT-X-BYTERANGE")) {
+      /* yt-dlp fetches these with HTTP Range requests; Retro-DLP never
+         downloads partial segments, so treat them as unsupported. */
+      playlist->unsupported = 1;
+      continue;
+    }
     if (line[0] == '#' || line == line_end)
       continue;
     {
