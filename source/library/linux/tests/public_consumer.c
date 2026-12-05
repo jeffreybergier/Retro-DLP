@@ -198,7 +198,8 @@ static rdlp_error_code fixture_send(void *opaque,
                                 rdlp_error *error) {
   static const char bootstrap[] =
       "{\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"2.20260708.05.00\","
-      "\"STS\":12345,\"jsUrl\":\"/s/player/fixture/base.js\"}";
+      "\"STS\":12345,\"VISITOR_DATA\":\"visitor-fixture\","
+      "\"jsUrl\":\"/s/player/fixture/base.js\"}";
   static const char player[] =
       "{\"playabilityStatus\":{\"status\":\"OK\"},"
       "\"videoDetails\":{\"videoId\":\"YE7VzlLtp-4\","
@@ -235,7 +236,7 @@ static rdlp_error_code fixture_send(void *opaque,
       request->cancel_callback(request->cancel_context))
     return RDLP_ERROR_CANCELLED;
   if (request->method == RDLP_HTTP_GET &&
-      strstr(request->url, "m.youtube.com/watch") != NULL)
+      strstr(request->url, ".youtube.com/watch") != NULL)
     data = bootstrap;
   else if (request->method == RDLP_HTTP_POST &&
            strstr(request->url, "/youtubei/v1/player") != NULL)
@@ -246,13 +247,19 @@ static rdlp_error_code fixture_send(void *opaque,
     wait_for_peer(state);
   {
     int authorized = 0;
+    int visitor_seen = 0;
     for (index = 0; index < request->header_count; ++index) {
+      if (strcmp(request->headers[index].name, "X-Goog-Visitor-Id") == 0 &&
+          strcmp(request->headers[index].value, "visitor-fixture") == 0)
+        visitor_seen = 1;
       if (strcmp(request->headers[index].name, "Authorization") == 0) {
         state->saw_clock =
             strstr(request->headers[index].value, "1700000000_") != NULL;
         authorized = 1;
       }
     }
+    if (data == player && state->failure_mode == 0 && !visitor_seen)
+      return RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
     if (state->requires_auth && data == player && !authorized)
       data = gated_player;
   }
@@ -441,10 +448,13 @@ static rdlp_error_code ladder_send(void *opaque,
       "CODECS=\"avc1.64001f\"\nvideo-only.m3u8\n";
   ladder_fixture *fixture = (ladder_fixture *)opaque;
   const char *data;
+  const char *client_id = NULL;
   size_t i;
   int authorized = 0;
   (void)error;
   for (i = 0; i < request->header_count; ++i) {
+    if (strcmp(request->headers[i].name, "X-YouTube-Client-Name") == 0)
+      client_id = request->headers[i].value;
     if (strcmp(request->headers[i].name, "Authorization") == 0)
       authorized = 1;
     if (strcmp(request->headers[i].name, "Cookie") == 0 && !authorized &&
@@ -475,6 +485,8 @@ static rdlp_error_code ladder_send(void *opaque,
         data = fixture->anonymous_players == 1 ? challenged : empty;
       else if (fixture->scenario == 8)
         data = unplayable;
+      else if (fixture->scenario == 9)
+        data = client_id != NULL && strcmp(client_id, "2") == 0 ? mid : low;
       else
         data = (fixture->scenario == 0 || fixture->scenario == 6) &&
                        fixture->anonymous_players == 2 ? mid : low;
@@ -510,6 +522,7 @@ static int resolver_ladder_test(void) {
       {"137+140/22/18", "22", "Mid", 4, 4, 0},
       {"22/18", "18", "Challenged", 4, 0, 0},
       {"22/18", NULL, NULL, 4, 0, 0},
+      {"22/18", "22", "Mid", 4, 0, 0}, /* MWEB supplies the top rung. */
   };
   size_t i;
   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {

@@ -32,7 +32,7 @@ static rdlp_error_code fixture_send(void *opaque,
   const char *data;
   (void)error;
   if (request->method == RDLP_HTTP_GET &&
-      strstr(request->url, "m.youtube.com/watch") != NULL)
+      strstr(request->url, ".youtube.com/watch") != NULL)
     data = bootstrap;
   else if (request->method == RDLP_HTTP_POST &&
            strstr(request->url, "/youtubei/v1/player") != NULL)

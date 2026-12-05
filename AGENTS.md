@@ -50,7 +50,8 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
   EJS assets. CLI ZIPs require `retro-dlp` and `cacert.pem` together.
 - The implementation tries an ordered Innertube client chain
   (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`) anonymously,
-  retaining the leftmost usable format alternative across responses. The
+  starting with visitor context from the desktop watch page and retaining
+  the leftmost usable format alternative across responses. The
   top alternative ends the search immediately. If it is missing and cookies
   are configured, an authenticated pass can improve (but not replace with a
   worse result) the anonymous selection. H.264/AAC HLS is a last resort and

@@ -142,9 +142,9 @@ static YTStatus resolve_player_selection_document(
                              try_adaptive, result);
   if (status != YT_ERR_JS_CHALLENGE)
     return status;
-  player_url = yt_webpage_player_url_from_document(document);
+  player_url = yt_copy_string(bootstrap_player_url);
   if (player_url == NULL)
-    player_url = yt_copy_string(bootstrap_player_url);
+    player_url = yt_webpage_player_url_from_document(document);
   if (player_url == NULL) {
     report_progress(progress, progress_opaque,
                     "fetching fallback player information");
@@ -180,9 +180,9 @@ static YTStatus resolve_exact_selection_document(
       format_expression, limit, 0, result, matched_rung);
   if (status != YT_ERR_JS_CHALLENGE)
     return status;
-  player_url = yt_webpage_player_url_from_document(document);
+  player_url = yt_copy_string(bootstrap_player_url);
   if (player_url == NULL)
-    player_url = yt_copy_string(bootstrap_player_url);
+    player_url = yt_webpage_player_url_from_document(document);
   if (player_url == NULL) {
     report_progress(progress, progress_opaque,
                     "fetching fallback player information");
@@ -259,8 +259,9 @@ static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
   YTStatus status;
 
   report_progress(progress, opaque, "fetching web player configuration");
-  status = yt_webpage_load_mweb_bootstrap(session, account, video_id, &version,
-                                         &signature_timestamp, &player_url);
+  status = yt_webpage_load_video_bootstrap(session, account, video_id, &version,
+                                          &signature_timestamp, &player_url,
+                                          &visitor);
   if (stop_client_search(session, status))
     goto done;
   /* Missing or malformed bootstrap markup is advisory. */

@@ -318,7 +318,7 @@ static const char *event_detail(rdlp_event_type type) {
   case RDLP_EVENT_LOADING_CONFIGURATION:
     return "configure";
   case RDLP_EVENT_FETCHING_BOOTSTRAP:
-    return "mobile-web";
+    return "watch page";
   case RDLP_EVENT_REQUESTING_METADATA:
     return "request";
   case RDLP_EVENT_REFRESHING_METADATA:

@@ -51,7 +51,7 @@ void yt_innertube_chain_identity(YTInnertubeClient *client) {
   memset(client, 0, sizeof(*client));
   yt_copy_field(client->name, sizeof(client->name), "client-chain");
   yt_copy_field(client->id, sizeof(client->id), "0");
-  yt_copy_field(client->version, sizeof(client->version), "3");
+  yt_copy_field(client->version, sizeof(client->version), "4");
 }
 
 YTStatus yt_innertube_load_client(YTInnertubeClient *client) {
