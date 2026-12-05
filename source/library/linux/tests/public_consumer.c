@@ -21,6 +21,7 @@ typedef struct {
   int events;
   int cancelled;
   int reenter_cancel;
+  int requires_auth;
   int saw_clock;
   int64_t now;
   rdlp_context *reentry_context;
@@ -207,6 +208,10 @@ static rdlp_error_code fixture_send(void *opaque,
       "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\","
       "\"audioTrack\":{\"id\":\"ja.4\",\"displayName\":\"Japanese original\"},"
       "\"width\":640,\"height\":360,\"contentLength\":\"1234\"}]}}";
+  static const char gated_player[] =
+      "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\"},"
+      "\"videoDetails\":{\"videoId\":\"YE7VzlLtp-4\","
+      "\"title\":\"Private fixture\"}}";
   fixture_state *state = (fixture_state *)opaque;
   const char *data;
   size_t index;
@@ -239,10 +244,17 @@ static rdlp_error_code fixture_send(void *opaque,
     return RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
   if (state->requests == 0)
     wait_for_peer(state);
-  for (index = 0; index < request->header_count; ++index) {
-    if (strcmp(request->headers[index].name, "Authorization") == 0 &&
-        strstr(request->headers[index].value, "1700000000_") != NULL)
-      state->saw_clock = 1;
+  {
+    int authorized = 0;
+    for (index = 0; index < request->header_count; ++index) {
+      if (strcmp(request->headers[index].name, "Authorization") == 0) {
+        state->saw_clock =
+            strstr(request->headers[index].value, "1700000000_") != NULL;
+        authorized = 1;
+      }
+    }
+    if (state->requires_auth && data == player && !authorized)
+      data = gated_player;
   }
   ++state->requests;
   response->http_status = state->failure_mode == FIXTURE_HTTP_FAILURE ? 503 : 200;
@@ -337,8 +349,10 @@ static void *run_thread_case(void *opaque) {
                          RDLP_OK &&
                  rdlp_resolve_video(context, "YE7VzlLtp-4", &options,
                                     &selection, &error) == RDLP_OK &&
-                 selection != NULL && test->state.requests == 2 &&
-                 test->state.saw_clock;
+                 selection != NULL && test->state.requests == 7 &&
+                 test->state.saw_clock &&
+                 strcmp(rdlp_selection_title(selection),
+                         "Public API fixture") == 0;
   rdlp_selection_destroy(selection);
   rdlp_context_destroy(context);
   return NULL;
@@ -361,6 +375,8 @@ static int independent_context_test(void) {
   cases[1].cache_directory = second_cache;
   cases[0].state.gate = &gate;
   cases[1].state.gate = &gate;
+  cases[0].state.requires_auth = 1;
+  cases[1].state.requires_auth = 1;
   cases[0].state.now = 1700000000LL;
   cases[1].state.now = 1700000000LL;
   if (pthread_create(&threads[0], NULL, run_thread_case, &cases[0]) != 0) {

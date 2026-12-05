@@ -14,6 +14,9 @@ YTStatus yt_test_parse_player_response_with_adaptive_size(
 YTStatus yt_test_parse_player_response_with_format(
     const char *json, size_t length, const char *format_expression,
     YTMediaSelection *result);
+YTStatus yt_test_parse_player_response_with_rung(
+    const char *json, size_t length, const char *format_expression,
+    YTMediaSelection *result, int *matched_rung);
 YTStatus yt_test_parse_player_response_with_javascript(
     const char *json, size_t length, const char *player_source,
     YTHttpSession *session, YTMediaRequest *result);

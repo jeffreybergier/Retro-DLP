@@ -125,7 +125,7 @@ static int test_selection(void) {
                               !cases[index].progressive, &selection)
           : yt_formats_select_exact(NULL, document, NULL, NULL,
                                     cases[index].progressive ? "18" : "136+140",
-                                    &selection);
+                                    &selection, NULL);
       /* The automatic selector retains its historical no-format status. */
       if (status == YT_ERR_NO_PROGRESSIVE_MP4)
         status = YT_ERR_FORMAT_UNAVAILABLE;
@@ -167,7 +167,7 @@ static int test_fallback(void) {
     status = automatic
         ? yt_formats_select(NULL, document, NULL, NULL, 720, 1, &selection)
         : yt_formats_select_exact(NULL, document, NULL, NULL,
-                                  "136+140/18", &selection);
+                                  "136+140/18", &selection, NULL);
     if (status != YT_ERR_FORMAT_UNAVAILABLE && status != YT_ERR_NO_PROGRESSIVE_MP4) {
       fprintf(stderr, "FAIL: unavailable original fell back to untagged progressive\n");
       ++failures;
@@ -179,7 +179,7 @@ static int test_fallback(void) {
   cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(original, "audioChannels"), 2);
   memset(&selection, 0, sizeof(selection));
   status = yt_formats_select_exact(NULL, document, NULL, NULL,
-                                   "136+140/136+139", &selection);
+                                   "136+140/136+139", &selection, NULL);
   if (status != YT_OK || selection.audio.itag != 139 ||
       selection.audio.audio_language == NULL ||
       strcmp(selection.audio.audio_language, "ja") != 0) {

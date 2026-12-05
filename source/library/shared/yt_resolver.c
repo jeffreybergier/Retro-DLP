@@ -1,6 +1,7 @@
 #include "yt_resolver.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,13 +169,13 @@ static YTStatus resolve_player_selection_document(
 static YTStatus resolve_exact_selection_document(
     YTHttpSession *session, cJSON *document, const char *video_id,
     const char *bootstrap_player_url, const YTInnertubeClient *client,
-    const char *format_expression, YTMediaSelection *result,
+    const char *format_expression, YTMediaSelection *result, int *matched_rung,
     YTProgressCallback progress, void *progress_opaque) {
   YTStatus status;
   char *player_url;
   char *player_source;
   status = yt_formats_select_exact(session, document, NULL, client,
-                                   format_expression, result);
+                                   format_expression, result, matched_rung);
   if (status != YT_ERR_JS_CHALLENGE)
     return status;
   player_url = yt_webpage_player_url_from_document(document);
@@ -196,9 +197,90 @@ static YTStatus resolve_exact_selection_document(
     return status;
   report_progress(progress, progress_opaque, "solving media URL challenges");
   status = yt_formats_select_exact(session, document, player_source, client,
-                                   format_expression, result);
+                                   format_expression, result, matched_rung);
   free(player_source);
   return status;
+}
+
+/* Rank of an HLS-manifest selection: worse than every direct rung. */
+#define YT_RESOLVE_RUNG_HLS 0x7ffffff0
+
+typedef struct {
+  int rank;
+  int has;
+  int adaptive;
+  YTMediaRequest video;
+  YTMediaRequest audio;
+  char *format_id;
+} BestStreams;
+
+static void best_streams_clear(BestStreams *best) {
+  if (best == NULL || !best->has)
+    return;
+  yt_media_request_free(&best->video);
+  yt_media_request_free(&best->audio);
+  free(best->format_id);
+  memset(best, 0, sizeof(*best));
+}
+
+/* Takes ownership of the stream fields out of selection. */
+static void best_streams_offer(BestStreams *best, YTMediaSelection *selection,
+                               int rank) {
+  BestStreams next;
+  memset(&next, 0, sizeof(next));
+  next.rank = rank;
+  next.has = 1;
+  next.adaptive = selection->adaptive;
+  next.video = selection->video;
+  next.audio = selection->audio;
+  next.format_id = selection->format_id;
+  memset(&selection->video, 0, sizeof(selection->video));
+  memset(&selection->audio, 0, sizeof(selection->audio));
+  selection->adaptive = 0;
+  selection->format_id = NULL;
+  best_streams_clear(best);
+  *best = next;
+}
+
+static void discard_attempt_streams(YTMediaSelection *selection) {
+  yt_media_request_free(&selection->video);
+  yt_media_request_free(&selection->audio);
+  free(selection->format_id);
+  memset(selection, 0, sizeof(*selection));
+}
+
+static void best_streams_finalize(BestStreams *best, YTMediaSelection *result) {
+  result->video = best->video;
+  result->audio = best->audio;
+  result->adaptive = best->adaptive;
+  result->format_id = best->format_id;
+  memset(&best->video, 0, sizeof(best->video));
+  memset(&best->audio, 0, sizeof(best->audio));
+  best->adaptive = 0;
+  best->format_id = NULL;
+  best->has = 0;
+}
+
+static int document_playability_ok(const cJSON *document) {
+  cJSON *playability;
+  const char *status;
+  playability = cJSON_GetObjectItemCaseSensitive((cJSON *)document,
+                                                 "playabilityStatus");
+  status = yt_json_string(playability, "status");
+  return status != NULL && strcmp(status, "OK") == 0;
+}
+
+static void clear_attached_metadata(YTMediaSelection *result) {
+  size_t index;
+  free(result->video_id);
+  free(result->title);
+  for (index = 0; index < result->format_count; ++index)
+    yt_format_info_free(&result->formats[index]);
+  free(result->formats);
+  result->video_id = NULL;
+  result->title = NULL;
+  result->formats = NULL;
+  result->format_count = 0;
 }
 
 YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
@@ -219,12 +301,20 @@ YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
   char *mweb_client_version;
   char *bootstrap_player_url;
   int signature_timestamp;
+  int authenticated_available;
+  int phase;
+  int rung;
+  int playable;
+  int metadata_playable;
   size_t client_index;
   size_t client_count;
   int metadata_attached;
   YTStatus status;
   YTStatus last_status;
   YTAccountContext account;
+  YTAccountContext anonymous;
+  BestStreams best;
+  YTMediaSelection attempt;
 
   if (!list_only && format_expression != NULL &&
       !yt_format_expression_valid(format_expression))
@@ -235,6 +325,9 @@ YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
     return YT_ERR_INVALID_RESPONSE;
   memset(result, 0, sizeof(*result));
   memset(&account, 0, sizeof(account));
+  memset(&anonymous, 0, sizeof(anonymous));
+  memset(&best, 0, sizeof(best));
+  best.rank = INT_MAX;
   document = NULL;
   visitor_copy = NULL;
   mweb_client_version = NULL;
@@ -242,20 +335,15 @@ YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
   status = yt_extract_video_id(input, video_id);
   if (status != YT_OK)
     return status;
-  if (cookie_file != NULL || yt_http_session_has_cookies(session)) {
-    status = yt_account_context_load_cookies(session, cookie_file, &account);
-    if (status != YT_OK)
-      return status;
-    report_progress(progress, progress_opaque,
-                    "using authenticated YouTube cookies");
-  }
+  authenticated_available =
+      (cookie_file != NULL || yt_http_session_has_cookies(session));
   report_progress(progress, progress_opaque, "loading client configuration");
   yt_innertube_chain_identity(&chain_identity);
   client_count = yt_innertube_client_count();
   signature_timestamp = 0;
   report_progress(progress, progress_opaque,
                   "fetching web player configuration");
-  status = yt_webpage_load_mweb_bootstrap(session, &account, video_id,
+  status = yt_webpage_load_mweb_bootstrap(session, &anonymous, video_id,
                                           &mweb_client_version,
                                           &signature_timestamp,
                                           &bootstrap_player_url);
@@ -264,138 +352,228 @@ YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
   /* Bootstrap is advisory: bot-gated or malformed watch pages must not stop
      the TV-family clients from resolving the video. */
   status = YT_OK;
+
+  /* Two-phase resolution (2026-12). Phase 0 asks every Innertube client
+     anonymously and unions the answers; phase 1 repeats with the signed-in
+     session only when no client served the top rung of the format ladder.
+     Selecting from the union recovers higher rungs a single early client
+     (e.g. VISIONOS answering 360p) would otherwise cap, and an empty
+     authenticated streamingData can no longer mask a working anonymous
+     answer. HLS manifests stay a last resort below every direct rung. */
   failure_key[0] = '\0';
-  if (!list_only) {
-    if (format_expression == NULL)
-      yt_failure_cache_key(video_id, &chain_identity, account.authenticated,
-                           max_height, try_adaptive, failure_key);
-    else
-      yt_failure_cache_exact_key(video_id, &chain_identity,
-                                 account.authenticated, format_expression,
-                                 failure_key);
-    if (yt_failure_cache_load(session, failure_key, &status))
-      goto finished;
+  metadata_attached = 0;
+  metadata_playable = 0;
+  last_status = YT_ERR_NO_PROGRESSIVE_MP4;
+  for (phase = 0; phase <= (authenticated_available ? 1 : 0); ++phase) {
+    YTAccountContext *active = &anonymous;
+    YTStatus phase_status = YT_ERR_NO_PROGRESSIVE_MP4;
+
+    free(visitor_copy);
+    visitor_copy = NULL;
+    if (phase == 1) {
+      status = yt_account_context_load_cookies(session, cookie_file, &account);
+      if (status != YT_OK)
+        goto finished;
+      active = &account;
+      report_progress(progress, progress_opaque,
+                      "using authenticated YouTube cookies");
+      report_progress(progress, progress_opaque,
+                      "rechecking with authenticated session");
+      {
+        char *phase_version = NULL;
+        char *phase_player_url = NULL;
+        int phase_signature = 0;
+        YTStatus bootstrap_status = yt_webpage_load_mweb_bootstrap(
+            session, &account, video_id, &phase_version, &phase_signature,
+            &phase_player_url);
+        if (bootstrap_status == YT_ERR_NETWORK) {
+          free(phase_version);
+          free(phase_player_url);
+          status = YT_ERR_NETWORK;
+          goto finished;
+        }
+        if (bootstrap_status == YT_OK) {
+          free(mweb_client_version);
+          mweb_client_version = phase_version;
+          free(bootstrap_player_url);
+          bootstrap_player_url = phase_player_url;
+          if (phase_signature > 0)
+            signature_timestamp = phase_signature;
+        } else {
+          free(phase_version);
+          free(phase_player_url);
+        }
+      }
+    } else if (authenticated_available) {
+      report_progress(progress, progress_opaque,
+                      "requesting video anonymously before using cookies");
+    }
+
+    if (!list_only) {
+      if (format_expression == NULL)
+        yt_failure_cache_key(video_id, &chain_identity, active->authenticated,
+                             max_height, try_adaptive, failure_key);
+      else
+        yt_failure_cache_exact_key(video_id, &chain_identity,
+                                   active->authenticated, format_expression,
+                                   failure_key);
+      if (yt_failure_cache_load(session, failure_key, &status)) {
+        last_status = status;
+        continue;
+      }
+    }
+
+    for (client_index = 0; client_index < client_count; ++client_index) {
+      if (yt_innertube_client_at(client_index, &client) != YT_OK)
+        continue;
+      if (mweb_client_version != NULL && strcmp(client.name, "MWEB") == 0)
+        yt_copy_field(client.version, sizeof(client.version),
+                      mweb_client_version);
+      if (client_index != 0) {
+        snprintf(progress_message, sizeof(progress_message),
+                 "requesting video metadata with fallback client %s",
+                 client.name);
+      } else {
+        snprintf(progress_message, sizeof(progress_message),
+                 "requesting video metadata with client %s", client.name);
+      }
+      report_progress(progress, progress_opaque, progress_message);
+      document = NULL;
+      status = yt_innertube_call_player(session, active, video_id, visitor_copy,
+                                        &client, signature_timestamp, &document);
+      phase_status = status;
+      if (status == YT_ERR_NETWORK)
+        goto finished;
+      if (status != YT_OK) {
+        last_status = status;
+        continue;
+      }
+      if (visitor_copy == NULL) {
+        response_context = cJSON_GetObjectItemCaseSensitive(
+            document, "responseContext");
+        visitor_data = yt_json_string(response_context, "visitorData");
+        if (visitor_data != NULL) {
+          visitor_copy = yt_copy_string(visitor_data);
+          if (visitor_copy == NULL) {
+            status = YT_ERR_OUT_OF_MEMORY;
+            goto finished;
+          }
+        }
+      }
+      playable = document_playability_ok(document);
+      if (!metadata_attached || (!metadata_playable && playable)) {
+        if (metadata_attached)
+          clear_attached_metadata(result);
+        status = yt_formats_attach_metadata(document, video_id, result);
+        if (status == YT_ERR_OUT_OF_MEMORY)
+          goto finished;
+        /* An empty format inventory is allowed: SABR-only responses still
+           carry metadata and an HLS manifest the selector can use. */
+        metadata_attached = 1;
+        if (playable)
+          metadata_playable = 1;
+      }
+      if (list_only) {
+        if (metadata_playable || phase == 1) {
+          status = YT_OK;
+          goto phases_done;
+        }
+        /* Anonymous metadata was gated; retry through the authenticated
+           phase before accepting a possibly wrong title. */
+        break;
+      }
+      rung = -1;
+      memset(&attempt, 0, sizeof(attempt));
+      if (format_expression != NULL) {
+        report_progress(progress, progress_opaque,
+                        "selecting requested formats");
+        status = resolve_exact_selection_document(
+            session, document, video_id, bootstrap_player_url, &client,
+            format_expression, &attempt, &rung, progress, progress_opaque);
+      } else {
+        report_progress(progress, progress_opaque,
+                        try_adaptive
+                            ? "selecting adaptive H.264 and AAC streams"
+                            : "selecting a progressive MP4 stream");
+        status = resolve_player_selection_document(
+            session, document, video_id, bootstrap_player_url, &client,
+            max_height, try_adaptive, &attempt, progress, progress_opaque);
+        if (status == YT_OK) {
+          char buffer[64];
+          if (attempt.adaptive)
+            snprintf(buffer, sizeof(buffer), "%d+%d", attempt.video.itag,
+                     attempt.audio.itag);
+          else
+            snprintf(buffer, sizeof(buffer), "%d", attempt.video.itag);
+          attempt.format_id = yt_copy_string(buffer);
+          if (attempt.format_id == NULL)
+            status = YT_ERR_OUT_OF_MEMORY;
+          else
+            rung = attempt.adaptive || !try_adaptive ? 0 : 1;
+        }
+      }
+      if (status == YT_OK) {
+        if (rung < best.rank)
+          best_streams_offer(&best, &attempt, rung);
+        else
+          discard_attempt_streams(&attempt);
+        if (best.rank == 0) {
+          /* Top rung of the ladder matched; no further clients needed. */
+          status = YT_OK;
+          goto phases_done;
+        }
+        last_status = YT_OK;
+      } else {
+        discard_attempt_streams(&attempt);
+        if (status == YT_ERR_OUT_OF_MEMORY || status == YT_ERR_INVALID_FORMAT)
+          goto finished;
+        phase_status = status;
+        if (status == YT_ERR_UNAVAILABLE)
+          last_status = status;
+        /* HLS fallback (2026-12): a response with no usable direct-URL
+           formats may still expose an HLS manifest carrying H.264/AAC
+           fMP4 streams. */
+        memset(&attempt, 0, sizeof(attempt));
+        if (yt_hls_try_selection(session, document, &client, max_height,
+                                 &attempt) == YT_OK) {
+          if (YT_RESOLVE_RUNG_HLS < best.rank)
+            best_streams_offer(&best, &attempt, YT_RESOLVE_RUNG_HLS);
+          else
+            discard_attempt_streams(&attempt);
+        }
+      }
+      cJSON_Delete(document);
+      document = NULL;
+    }
+
+    if (best.rank == 0)
+      break;
+    if (!list_only && failure_key[0] != '\0' &&
+        phase_status != YT_ERR_FORMAT_UNAVAILABLE &&
+        phase_status != YT_ERR_INVALID_FORMAT && phase_status != YT_OK &&
+        phase_status != YT_ERR_NETWORK)
+      yt_failure_cache_remember(session, failure_key, phase_status);
   }
 
-  metadata_attached = 0;
-  last_status = YT_ERR_NO_PROGRESSIVE_MP4;
-  for (client_index = 0; client_index < client_count; ++client_index) {
-    if (yt_innertube_client_at(client_index, &client) != YT_OK)
-      continue;
-    if (mweb_client_version != NULL && strcmp(client.name, "MWEB") == 0)
-      yt_copy_field(client.version, sizeof(client.version),
-                    mweb_client_version);
-    if (client_index != 0) {
-      snprintf(progress_message, sizeof(progress_message),
-               "requesting video metadata with fallback client %s",
-               client.name);
-    } else {
-      snprintf(progress_message, sizeof(progress_message),
-               "requesting video metadata with client %s", client.name);
-    }
-    report_progress(progress, progress_opaque, progress_message);
-    document = NULL;
-    status = yt_innertube_call_player(session, &account, video_id, visitor_copy,
-                                      &client, signature_timestamp, &document);
-    if (status == YT_ERR_NETWORK)
-      goto finished;
-    if (status != YT_OK) {
-      last_status = status;
-      continue;
-    }
-    if (visitor_copy == NULL) {
-      response_context = cJSON_GetObjectItemCaseSensitive(document,
-                                                          "responseContext");
-      visitor_data = yt_json_string(response_context, "visitorData");
-      if (visitor_data != NULL) {
-        visitor_copy = yt_copy_string(visitor_data);
-        if (visitor_copy == NULL) {
-          status = YT_ERR_OUT_OF_MEMORY;
-          goto finished;
-        }
-        cJSON_Delete(document);
-        document = NULL;
-        report_progress(progress, progress_opaque,
-                        "refreshing video metadata with visitor data");
-        status = yt_innertube_call_player(session, &account, video_id,
-                                          visitor_copy, &client,
-                                          signature_timestamp, &document);
-        if (status == YT_ERR_NETWORK)
-          goto finished;
-        if (status != YT_OK) {
-          last_status = status;
-          continue;
-        }
-      }
-    }
-    if (!metadata_attached) {
-      status = yt_formats_attach_metadata(document, video_id, result);
-      if (status == YT_ERR_OUT_OF_MEMORY)
-        goto finished;
-      /* An empty format inventory is allowed: SABR-only responses still
-         carry metadata and an HLS manifest the selector can use. */
-      metadata_attached = 1;
-    }
-    if (list_only) {
-      status = YT_OK;
-      goto finished;
-    }
-    if (format_expression != NULL) {
-      report_progress(progress, progress_opaque, "selecting requested formats");
-      status = resolve_exact_selection_document(
-          session, document, video_id, bootstrap_player_url, &client,
-          format_expression, result, progress, progress_opaque);
-    } else {
-      report_progress(progress, progress_opaque,
-                      try_adaptive
-                          ? "selecting adaptive H.264 and AAC streams"
-                          : "selecting a progressive MP4 stream");
-      status = resolve_player_selection_document(
-          session, document, video_id, bootstrap_player_url, &client,
-          max_height, try_adaptive, result, progress, progress_opaque);
-      if (status == YT_OK) {
-        char buffer[64];
-        if (result->adaptive)
-          snprintf(buffer, sizeof(buffer), "%d+%d", result->video.itag,
-                   result->audio.itag);
-        else
-          snprintf(buffer, sizeof(buffer), "%d", result->video.itag);
-        result->format_id = yt_copy_string(buffer);
-        if (result->format_id == NULL)
-          status = YT_ERR_OUT_OF_MEMORY;
-      }
-    }
-    if (status == YT_OK || status == YT_ERR_OUT_OF_MEMORY ||
-        status == YT_ERR_UNAVAILABLE || status == YT_ERR_INVALID_FORMAT)
-      goto finished;
-    last_status = status;
-    /* HLS fallback (2026-12): a response with no usable direct-URL formats
-       may still expose an HLS manifest carrying H.264/AAC fMP4 streams. */
-    if (yt_hls_try_selection(session, document, &client, max_height, result) ==
-        YT_OK) {
-      status = YT_OK;
-      goto finished;
-    }
-    cJSON_Delete(document);
-    document = NULL;
-  }
-  status = last_status;
-  if (status == YT_OK) {
+phases_done:
+  if (best.has) {
+    best_streams_finalize(&best, result);
+    status = YT_OK;
     if (failure_key[0] != '\0')
       yt_failure_cache_clear(session, failure_key);
-  } else if (failure_key[0] != '\0' &&
-             status != YT_ERR_FORMAT_UNAVAILABLE &&
-             status != YT_ERR_INVALID_FORMAT) {
-    yt_failure_cache_remember(session, failure_key, status);
+  } else if (!list_only) {
+    status = last_status;
   }
 
 finished:
   if (document != NULL)
     cJSON_Delete(document);
+  best_streams_clear(&best);
   free(visitor_copy);
   free(mweb_client_version);
   free(bootstrap_player_url);
   yt_account_context_free(&account);
+  yt_account_context_free(&anonymous);
   return status;
 }
 

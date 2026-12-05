@@ -82,7 +82,35 @@ YTStatus yt_test_parse_player_response_with_format(
                                       result);
   if (status == YT_OK)
     status = yt_formats_select_exact(NULL, document, NULL, NULL,
-                                     format_expression, result);
+                                     format_expression, result, NULL);
+  cJSON_Delete(document);
+  return status;
+}
+
+YTStatus yt_test_parse_player_response_with_rung(
+    const char *json, size_t length, const char *format_expression,
+    YTMediaSelection *result, int *matched_rung) {
+  cJSON *document;
+  cJSON *details;
+  const char *video_id;
+  YTStatus status;
+
+  if (json == NULL || result == NULL || matched_rung == NULL ||
+      !yt_format_expression_valid(format_expression))
+    return YT_ERR_INVALID_FORMAT;
+  memset(result, 0, sizeof(*result));
+  *matched_rung = -1;
+  document = cJSON_ParseWithLength(json, length);
+  if (document == NULL)
+    return YT_ERR_INVALID_RESPONSE;
+  details = cJSON_GetObjectItemCaseSensitive(document, "videoDetails");
+  video_id = yt_json_string(details, "videoId");
+  status = yt_formats_attach_metadata(document,
+                                      video_id == NULL ? "" : video_id,
+                                      result);
+  if (status == YT_OK)
+    status = yt_formats_select_exact(NULL, document, NULL, NULL,
+                                     format_expression, result, matched_rung);
   cJSON_Delete(document);
   return status;
 }

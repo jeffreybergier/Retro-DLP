@@ -954,8 +954,10 @@ static char *selection_format_id(const YTFormatAlternative *alternative) {
 YTStatus yt_formats_select_exact(
     YTHttpSession *session, cJSON *document, const char *player_source,
     const YTInnertubeClient *client,
-    const char *format_expression, YTMediaSelection *result) {
+    const char *format_expression, YTMediaSelection *result, int *matched_rung) {
   YTFormatAlternative alternatives[YT_MAX_FORMAT_ALTERNATIVES];
+  if (matched_rung != NULL)
+    *matched_rung = -1;
   size_t alternative_count;
   size_t index;
   YTFormatCandidate candidates[2];
@@ -976,6 +978,8 @@ YTStatus yt_formats_select_exact(
       format_candidate_free(&candidates[0]);
       if (status != YT_OK)
         return status;
+      if (matched_rung != NULL)
+        *matched_rung = (int)index;
       result->format_id = selection_format_id(&alternatives[index]);
       if (result->format_id == NULL) {
         yt_media_request_free(&result->video);
@@ -1009,6 +1013,8 @@ YTStatus yt_formats_select_exact(
     format_candidate_free(&candidates[1]);
     if (status != YT_OK)
       return status;
+    if (matched_rung != NULL)
+      *matched_rung = (int)index;
     result->video = solved[0];
     result->audio = solved[1];
     result->adaptive = 1;

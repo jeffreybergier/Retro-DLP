@@ -535,6 +535,34 @@ static int test_offline_player_fixtures(void) {
   }
   yt_media_selection_free(&selection);
 
+  {
+    static const struct {
+      const char *expression;
+      int rung;
+    } rungs[] = {
+        {"136+140", 0},
+        {"18/136+140", 0},
+        {"137+140/136+140", 0},
+        {"999+140/137+140", 1},
+        {"137+1399/999+140/18", 2},
+    };
+    size_t index;
+    for (index = 0; index < sizeof(rungs) / sizeof(rungs[0]); ++index) {
+      int rung = -1;
+      status = yt_test_parse_player_response_with_rung(
+          adaptive_sizes, sizeof(adaptive_sizes) - 1, rungs[index].expression,
+          &selection, &rung);
+      if (status != YT_OK || rung != rungs[index].rung) {
+        fprintf(stderr, "FAIL: ladder rung for %s (status %d, rung %d)\n",
+                rungs[index].expression, status, rung);
+        if (status == YT_OK)
+          yt_media_selection_free(&selection);
+        return 1;
+      }
+      yt_media_selection_free(&selection);
+    }
+  }
+
   status = yt_test_parse_player_response_with_format(
       adaptive_sizes, sizeof(adaptive_sizes) - 1, "137+1399", &selection);
   if (status != YT_ERR_FORMAT_UNAVAILABLE || selection.format_count == 0) {
