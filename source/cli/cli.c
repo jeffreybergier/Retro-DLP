@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@ typedef struct {
   uint64_t last_expected_bytes;
   struct timeval progress_started_at;
   int progress_clock_valid;
+  pthread_mutex_t lock;
 } CLIEventState;
 
 static void print_operation_prefix(const char *label) {
@@ -460,8 +462,8 @@ static void cli_download_progress(const rdlp_download_event *event,
     cli_download_progress_finish(state);
 }
 
-static void cli_download_event(const rdlp_download_event *event, void *opaque) {
-  CLIEventState *state = (CLIEventState *)opaque;
+static void cli_download_event_update(const rdlp_download_event *event,
+                                      CLIEventState *state) {
   int downloading;
   if (event == NULL || state == NULL ||
       event->type > RDLP_DOWNLOAD_EVENT_CLEANING_UP)
@@ -491,6 +493,17 @@ static void cli_download_event(const rdlp_download_event *event, void *opaque) {
   default:
     return;
   }
+}
+
+/* The library may invoke the event callback from two download threads at
+   once during adaptive downloads; serialize all progress state updates. */
+static void cli_download_event(const rdlp_download_event *event, void *opaque) {
+  CLIEventState *state = (CLIEventState *)opaque;
+  if (event == NULL || state == NULL)
+    return;
+  pthread_mutex_lock(&state->lock);
+  cli_download_event_update(event, state);
+  pthread_mutex_unlock(&state->lock);
 }
 
 static void print_error(const rdlp_error *error, rdlp_error_code code) {
@@ -578,6 +591,7 @@ static int resolve_argument(const CLIOptions *cli, const char *cookie_file,
     memset(&download_options, 0, sizeof(download_options));
     memset(&result, 0, sizeof(result));
     memset(&event_state, 0, sizeof(event_state));
+    pthread_mutex_init(&event_state.lock, NULL);
     download_options.struct_size = sizeof(download_options);
     download_options.ca_bundle_path = ca_bundle[0] == '\0' ? NULL : ca_bundle;
     download_options.event_callback = cli_download_event;
@@ -587,6 +601,7 @@ static int resolve_argument(const CLIOptions *cli, const char *cookie_file,
     status = rdlp_download_selection(selection, destination, &download_options,
                                      &result, &error);
     cli_download_progress_finish(&event_state);
+    pthread_mutex_destroy(&event_state.lock);
     rdlp_selection_destroy(selection);
     if (status != RDLP_OK) {
       if (result.source_tracks_retained)

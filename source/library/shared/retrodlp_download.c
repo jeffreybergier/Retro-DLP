@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <pthread.h>
+
 #include <curl/curl.h>
 
 #include "rdlp_curl.h"
@@ -39,6 +41,7 @@ typedef struct {
   const rdlp_download_options *options;
   rdlp_download_event_type event_type;
   const char *path;
+  volatile int *abort_flag;
 } download_writer;
 
 static void set_error(rdlp_error *error, rdlp_error_code status, long http_status,
@@ -128,7 +131,8 @@ static int transfer_progress(void *opaque, curl_off_t total, curl_off_t now,
   emit_event(writer->options, writer->event_type, writer->path,
              now > 0 ? (uint64_t)now : 0U,
              total > 0 ? (uint64_t)total : 0U);
-  return cancelled(writer->options);
+  return cancelled(writer->options) ||
+         (writer->abort_flag != NULL && *(writer->abort_flag) != 0);
 }
 #else
 static int transfer_progress(void *opaque, double total, double now,
@@ -139,7 +143,8 @@ static int transfer_progress(void *opaque, double total, double now,
   emit_event(writer->options, writer->event_type, writer->path,
              now > 0 ? (uint64_t)now : 0U,
              total > 0 ? (uint64_t)total : 0U);
-  return cancelled(writer->options);
+  return cancelled(writer->options) ||
+         (writer->abort_flag != NULL && *(writer->abort_flag) != 0);
 }
 #endif
 
@@ -194,13 +199,17 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
                                           const rdlp_download_options *options,
                                           rdlp_download_event_type event_type,
                                           int64_t *bytes_written,
-                                          rdlp_error *error);
+                                          rdlp_error *error,
+                                          volatile int *abort_flag,
+                                          int *peer_aborted);
 
 static rdlp_error_code download_media(const rdlp_selection *selection,
                                   size_t media_index, const char *destination,
                                   const rdlp_download_options *options,
                                   rdlp_download_event_type event_type,
-                                  int64_t *bytes_written, rdlp_error *error) {
+                                  int64_t *bytes_written, rdlp_error *error,
+                                  volatile int *abort_flag,
+                                  int *peer_aborted) {
   char temporary[PATH_MAX];
   struct stat information;
   int descriptor;
@@ -219,7 +228,8 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
   }
   if (rdlp_selection_media_is_hls(selection, media_index))
     return download_hls_media(selection, media_index, destination, options,
-                              event_type, bytes_written, error);
+                              event_type, bytes_written, error, abort_flag,
+                              peer_aborted);
   if (snprintf(temporary, sizeof(temporary), "%s.part", destination) >=
       (int)sizeof(temporary)) {
     set_error(error, RDLP_ERROR_INVALID_PATH, 0, 0,
@@ -252,6 +262,7 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
   writer.options = options;
   writer.event_type = event_type;
   writer.path = destination;
+  writer.abort_flag = abort_flag;
   if (writer.file == NULL) {
     close(descriptor);
     unlink(temporary);
@@ -327,6 +338,9 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
                 "operation cancelled");
       return RDLP_ERROR_CANCELLED;
     }
+    if (peer_aborted != NULL)
+      *peer_aborted = code == CURLE_ABORTED_BY_CALLBACK &&
+                      abort_flag != NULL && *(abort_flag) != 0;
     rdlp_error_code transfer_error =
         writer.failed || close_failed
             ? RDLP_ERROR_STORAGE_IO
@@ -358,6 +372,36 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
     return RDLP_ERROR_STORAGE_IO;
   }
   return RDLP_OK;
+}
+
+/* Adaptive downloads fetch the video and audio tracks concurrently. Each
+   track runs in its own thread; the shared abort flag lets a failed or
+   cancelled track stop its sibling promptly through the curl progress
+   callback. peer_aborted marks a track that only failed because its sibling
+   aborted first, so error reporting can prefer the real failure. */
+typedef struct {
+  const rdlp_selection *selection;
+  size_t media_index;
+  const char *destination;
+  const rdlp_download_options *options;
+  rdlp_download_event_type event_type;
+  volatile int *abort_flag;
+  int64_t bytes_written;
+  rdlp_error_code result;
+  rdlp_error error;
+  int peer_aborted;
+} rdlp_download_track;
+
+static void *rdlp_download_track_thread(void *opaque) {
+  rdlp_download_track *track = (rdlp_download_track *)opaque;
+  track->result = download_media(track->selection, track->media_index,
+                                 track->destination, track->options,
+                                 track->event_type, &track->bytes_written,
+                                 &track->error, track->abort_flag,
+                                 &track->peer_aborted);
+  if (track->result != RDLP_OK)
+    *(track->abort_flag) = 1;
+  return NULL;
 }
 
 typedef struct {
@@ -450,7 +494,9 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
                                           const rdlp_download_options *options,
                                           rdlp_download_event_type event_type,
                                           int64_t *bytes_written,
-                                          rdlp_error *error) {
+                                          rdlp_error *error,
+                                          volatile int *abort_flag,
+                                          int *peer_aborted) {
   char temporary[PATH_MAX];
   const char *playlist_url = rdlp_selection_media_url(selection, media_index);
   struct curl_slist *headers;
@@ -590,6 +636,13 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
       result = RDLP_ERROR_CANCELLED;
       break;
     }
+    if (abort_flag != NULL && *(abort_flag) != 0) {
+      failed = 1;
+      result = RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
+      if (peer_aborted != NULL)
+        *peer_aborted = 1;
+      break;
+    }
     segment_url = yt_hls_resolve_url(playlist_url, parsed.segments[index]);
     if (segment_url == NULL ||
         !hls_fetch(segment_url, headers, options, HLS_SEGMENT_MAX_BYTES,
@@ -666,9 +719,7 @@ rdlp_error_code rdlp_download_selection(
   char video_path[PATH_MAX];
   char audio_path[PATH_MAX];
   int adaptive;
-  int audio_downloaded = 0;
   int cleanup_failed;
-  int64_t ignored_bytes;
   int64_t final_bytes = 0;
   rdlp_error_code status;
   YTStatus internal_status;
@@ -701,7 +752,7 @@ rdlp_error_code rdlp_download_selection(
   if (!adaptive) {
     status = download_media(selection, 0, destination, options,
                             RDLP_DOWNLOAD_EVENT_DOWNLOADING_MEDIA,
-                            &final_bytes, error);
+                            &final_bytes, error, NULL, NULL);
     rdlp_curl_release();
     if (status == RDLP_OK)
       set_error(error, RDLP_OK, 0, 0, "success");
@@ -718,20 +769,85 @@ rdlp_error_code rdlp_download_selection(
     set_error(error, RDLP_ERROR_INVALID_PATH, 0, 0, "download path is too long");
     return RDLP_ERROR_INVALID_PATH;
   }
-  status = download_media(selection, 1, audio_path, options,
-                          RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO,
-                          &ignored_bytes, error);
-  if (status == RDLP_OK) {
-    audio_downloaded = 1;
-    status = download_media(selection, 0, video_path, options,
-                            RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO,
-                            &ignored_bytes, error);
-  }
-  if (status != RDLP_OK) {
-    if (audio_downloaded)
+  {
+    rdlp_download_track tracks[2];
+    pthread_t threads[2];
+    pthread_attr_t attribute;
+    volatile int abort_flag = 0;
+    int have_attribute;
+    int created;
+    int index;
+    memset(tracks, 0, sizeof(tracks));
+    tracks[0].selection = selection;
+    tracks[0].media_index = 0;
+    tracks[0].destination = video_path;
+    tracks[0].options = options;
+    tracks[0].event_type = RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO;
+    tracks[0].abort_flag = &abort_flag;
+    tracks[1].selection = selection;
+    tracks[1].media_index = 1;
+    tracks[1].destination = audio_path;
+    tracks[1].options = options;
+    tracks[1].event_type = RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO;
+    tracks[1].abort_flag = &abort_flag;
+    have_attribute = pthread_attr_init(&attribute) == 0;
+    if (have_attribute &&
+        pthread_attr_setstacksize(&attribute, 1024u * 1024u) != 0)
+      have_attribute = 0;
+    created = 0;
+    for (index = 0; index < 2; ++index) {
+      if (pthread_create(&threads[index], have_attribute ? &attribute : NULL,
+                         rdlp_download_track_thread, &tracks[index]) != 0)
+        break;
+      ++created;
+    }
+    if (have_attribute)
+      pthread_attr_destroy(&attribute);
+    if (created < 2) {
+      rdlp_error_code track_status = RDLP_ERROR_INTERNAL;
+      abort_flag = 1;
+      if (created == 1) {
+        pthread_join(threads[0], NULL);
+        track_status = tracks[0].result;
+      }
+      unlink(video_path);
       unlink(audio_path);
-    rdlp_curl_release();
-    return status;
+      rdlp_curl_release();
+      if (created == 1 && track_status != RDLP_OK) {
+        set_error(error, track_status, tracks[0].error.http_status,
+                  (int)tracks[0].error.transport_code,
+                  tracks[0].error.message);
+        return track_status;
+      }
+      set_error(error, RDLP_ERROR_INTERNAL, 0, 0,
+                "could not start parallel track downloads");
+      return RDLP_ERROR_INTERNAL;
+    }
+    pthread_join(threads[0], NULL);
+    pthread_join(threads[1], NULL);
+    if (tracks[0].result == RDLP_ERROR_CANCELLED ||
+        tracks[1].result == RDLP_ERROR_CANCELLED) {
+      unlink(video_path);
+      unlink(audio_path);
+      rdlp_curl_release();
+      set_error(error, RDLP_ERROR_CANCELLED, 0, 0, "operation cancelled");
+      return RDLP_ERROR_CANCELLED;
+    }
+    if (tracks[0].result != RDLP_OK || tracks[1].result != RDLP_OK) {
+      const rdlp_download_track *primary;
+      if (tracks[0].result != RDLP_OK && !tracks[0].peer_aborted)
+        primary = &tracks[0];
+      else if (tracks[1].result != RDLP_OK && !tracks[1].peer_aborted)
+        primary = &tracks[1];
+      else
+        primary = &tracks[0];
+      unlink(video_path);
+      unlink(audio_path);
+      rdlp_curl_release();
+      set_error(error, primary->result, primary->error.http_status,
+                (int)primary->error.transport_code, primary->error.message);
+      return primary->result;
+    }
   }
   rdlp_curl_release();
   if (cancelled(options)) {

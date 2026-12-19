@@ -26,6 +26,10 @@ typedef struct {
   uint64_t expected_bytes;
 } rdlp_download_event;
 
+/* During adaptive downloads the library fetches the video and audio tracks
+   concurrently, so the event callback may be invoked from two library threads
+   at the same time; implementations must be thread-safe. The cancel callback
+   may likewise be invoked from either download thread. */
 typedef void (*rdlp_download_event_callback)(
     const rdlp_download_event *event, void *context);
 
