@@ -62,6 +62,8 @@ if os.environ.get('RDLP_TEST_NOTIFICATIONS_ONLY') == '1':
     info['RDLPTestNotificationsOnly'] = True
 if os.environ.get('RDLP_TEST_ICONS_ONLY') == '1':
     info['RDLPTestIconsOnly'] = True
+if os.environ.get('RDLP_TEST_ADAPTIVE_CAPTURE_ONLY') == '1':
+    info['RDLPTestAdaptiveCaptureOnly'] = True
 if os.environ.get('RDLP_TEST_PLAYBACK_ONLY') == '1':
     info['RDLPTestPlaybackOnly'] = True
 if os.environ.get('RDLP_TEST_NOW_PLAYING_HOLD') == '1':

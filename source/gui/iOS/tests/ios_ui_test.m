@@ -511,6 +511,8 @@ static void testPlaylistSwipeDeletion(UIWindow *window,NSString *directory) {
   [navigation release]; [root release]; [library shutdown]; [library release];
 }
 #import "ios_collection_test.h"
+@class RDLPIOSOfflineTest;
+static void captureAdaptiveToolbar(RDLPIOSOfflineTest *test,NSString *documents);
 @interface RDLPIOSOfflineTest : UIResponder <UIApplicationDelegate> {
   UIWindow *window_;
   RDLPOfflineLibrary *library_;
@@ -518,6 +520,28 @@ static void testPlaylistSwipeDeletion(UIWindow *window,NSString *directory) {
   NSString *documents_;
 }
 @end
+static void captureAdaptiveToolbar(RDLPIOSOfflineTest *test,NSString *documents) {
+  UIWindow *window=[test valueForKey:@"window_"];
+  RDLPOfflineLibrary *library=[[[RDLPOfflineLibrary alloc]
+    initWithSupportDirectory:[documents stringByAppendingPathComponent:@"AdaptiveSupport"]
+    downloadDirectory:[documents stringByAppendingPathComponent:@"AdaptiveDownloads"]] autorelease];
+  UINavigationController *navigation=[[[RDLPOfflineNavigationController alloc] init] autorelease];
+  [window setRootViewController:navigation]; [navigation view];
+  RDLPPlaylistsViewController *root=(id)[[[RDLPPlaylistsViewController alloc] initWithLibrary:library] autorelease];
+  [navigation setViewControllers:[NSArray arrayWithObject:root] animated:NO];
+  [root view]; [root refresh:nil]; pump();
+  RDLPStatusBarView *bar=[root valueForKey:@"statusBar_"];
+  UIProgressView *single=[bar valueForKey:@"progress_"], *video=[bar valueForKey:@"video_"], *audio=[bar valueForKey:@"audio_"];
+  NSDictionary *tracks=[NSDictionary dictionaryWithObjectsAndKeys:
+    [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:38],@"completed",[NSNumber numberWithInt:100],@"expected",nil],@"video",
+    [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:86],@"completed",[NSNumber numberWithInt:100],@"expected",nil],@"audio",nil];
+  [library setTestProgress:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"active",tracks,@"tracks",nil]];
+  [library setTestStatus:@"Downloading (2.1 Mbps)"]; [root refresh:nil]; pump();
+  require([single isHidden] && ![video isHidden] && ![audio isHidden] &&
+    fabsf([video progress]-0.38f)<0.01f && fabsf([audio progress]-0.86f)<0.01f &&
+    [bar frame].size.width<=[bar maximumWidth],@"Focused capture shows both adaptive tracks");
+  screenshot(window,[documents stringByAppendingPathComponent:@"toolbar-adaptive-progress.png"]);
+}
 @implementation RDLPIOSOfflineTest
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options;
 {
@@ -569,6 +593,11 @@ static void testPlaylistSwipeDeletion(UIWindow *window,NSString *directory) {
     if([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"RDLPTestIconsOnly"] boolValue]) {
       testIOSIconScale();
       [@"PASS: icon pixels, screen scale, status cache reuse, and compatible template rendering" writeToFile:[documents_ stringByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+      [[UIApplication sharedApplication] setIdleTimerDisabled:idleTimerDisabled]; return;
+    }
+    if([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"RDLPTestAdaptiveCaptureOnly"] boolValue]) {
+      captureAdaptiveToolbar(self,documents_);
+      [@"PASS: independent adaptive video and audio toolbar progress and screenshot capture" writeToFile:[documents_ stringByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
       [[UIApplication sharedApplication] setIdleTimerDisabled:idleTimerDisabled]; return;
     }
     collectionTest(window_); formCollectionTest(window_);
