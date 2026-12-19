@@ -323,6 +323,27 @@ int main(void) {
   }
   rdlp_selection_destroy(selection);
 
+  /* Never erase a track that existed before this attempt (e.g. recovery
+     media retained after an earlier mux failure). */
+  selection = make_selection(&resolver, NULL, 1);
+  memset(&fixture, 0, sizeof(fixture));
+  FILE *retained = fopen(video, "wb");
+  if (retained == NULL) {
+    fprintf(stderr, "FAIL: create retained video file\n");
+    return 1;
+  }
+  fputs("retained", retained);
+  fclose(retained);
+  status = run_download(selection, destination, ca_path, 5000, &fixture,
+                        &result, &error);
+  if (status != RDLP_ERROR_DESTINATION_EXISTS ||
+      !file_equals(video, "retained") || exists(audio) || exists(destination)) {
+    fprintf(stderr, "FAIL: adaptive failure must preserve pre-existing tracks\n");
+    ++failures;
+  }
+  unlink(video);
+  rdlp_selection_destroy(selection);
+
   /* Cancelling mid-transfer stops both tracks with no residue. */
   selection = make_selection(&resolver, NULL, 1);
   memset(&fixture, 0, sizeof(fixture));

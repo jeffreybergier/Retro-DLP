@@ -33,6 +33,27 @@
   ((value)->struct_size >= offsetof(type, field) + sizeof((value)->field))
 
 typedef struct {
+  pthread_mutex_t lock;
+  int aborted;
+} download_abort;
+
+static int abort_requested(download_abort *state) {
+  int aborted;
+  if (state == NULL)
+    return 0;
+  pthread_mutex_lock(&state->lock);
+  aborted = state->aborted;
+  pthread_mutex_unlock(&state->lock);
+  return aborted;
+}
+
+static void request_abort(download_abort *state) {
+  pthread_mutex_lock(&state->lock);
+  state->aborted = 1;
+  pthread_mutex_unlock(&state->lock);
+}
+
+typedef struct {
   FILE *file;
   int failed;
   int64_t bytes_written;
@@ -41,7 +62,7 @@ typedef struct {
   const rdlp_download_options *options;
   rdlp_download_event_type event_type;
   const char *path;
-  volatile int *abort_flag;
+  download_abort *abort_flag;
 } download_writer;
 
 static void set_error(rdlp_error *error, rdlp_error_code status, long http_status,
@@ -131,8 +152,7 @@ static int transfer_progress(void *opaque, curl_off_t total, curl_off_t now,
   emit_event(writer->options, writer->event_type, writer->path,
              now > 0 ? (uint64_t)now : 0U,
              total > 0 ? (uint64_t)total : 0U);
-  return cancelled(writer->options) ||
-         (writer->abort_flag != NULL && *(writer->abort_flag) != 0);
+  return cancelled(writer->options) || abort_requested(writer->abort_flag);
 }
 #else
 static int transfer_progress(void *opaque, double total, double now,
@@ -143,8 +163,7 @@ static int transfer_progress(void *opaque, double total, double now,
   emit_event(writer->options, writer->event_type, writer->path,
              now > 0 ? (uint64_t)now : 0U,
              total > 0 ? (uint64_t)total : 0U);
-  return cancelled(writer->options) ||
-         (writer->abort_flag != NULL && *(writer->abort_flag) != 0);
+  return cancelled(writer->options) || abort_requested(writer->abort_flag);
 }
 #endif
 
@@ -200,7 +219,7 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
                                           rdlp_download_event_type event_type,
                                           int64_t *bytes_written,
                                           rdlp_error *error,
-                                          volatile int *abort_flag,
+                                          download_abort *abort_flag,
                                           int *peer_aborted);
 
 static rdlp_error_code download_media(const rdlp_selection *selection,
@@ -208,7 +227,7 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
                                   const rdlp_download_options *options,
                                   rdlp_download_event_type event_type,
                                   int64_t *bytes_written, rdlp_error *error,
-                                  volatile int *abort_flag,
+                                  download_abort *abort_flag,
                                   int *peer_aborted) {
   char temporary[PATH_MAX];
   struct stat information;
@@ -340,7 +359,7 @@ static rdlp_error_code download_media(const rdlp_selection *selection,
     }
     if (peer_aborted != NULL)
       *peer_aborted = code == CURLE_ABORTED_BY_CALLBACK &&
-                      abort_flag != NULL && *(abort_flag) != 0;
+                      abort_requested(abort_flag);
     rdlp_error_code transfer_error =
         writer.failed || close_failed
             ? RDLP_ERROR_STORAGE_IO
@@ -385,7 +404,7 @@ typedef struct {
   const char *destination;
   const rdlp_download_options *options;
   rdlp_download_event_type event_type;
-  volatile int *abort_flag;
+  download_abort *abort_flag;
   int64_t bytes_written;
   rdlp_error_code result;
   rdlp_error error;
@@ -400,7 +419,7 @@ static void *rdlp_download_track_thread(void *opaque) {
                                  &track->error, track->abort_flag,
                                  &track->peer_aborted);
   if (track->result != RDLP_OK)
-    *(track->abort_flag) = 1;
+    request_abort(track->abort_flag);
   return NULL;
 }
 
@@ -495,7 +514,7 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
                                           rdlp_download_event_type event_type,
                                           int64_t *bytes_written,
                                           rdlp_error *error,
-                                          volatile int *abort_flag,
+                                          download_abort *abort_flag,
                                           int *peer_aborted) {
   char temporary[PATH_MAX];
   const char *playlist_url = rdlp_selection_media_url(selection, media_index);
@@ -636,7 +655,7 @@ static rdlp_error_code download_hls_media(const rdlp_selection *selection,
       result = RDLP_ERROR_CANCELLED;
       break;
     }
-    if (abort_flag != NULL && *(abort_flag) != 0) {
+    if (abort_requested(abort_flag)) {
       failed = 1;
       result = RDLP_ERROR_TRANSPORT_REQUEST_FAILED;
       if (peer_aborted != NULL)
@@ -773,7 +792,7 @@ rdlp_error_code rdlp_download_selection(
     rdlp_download_track tracks[2];
     pthread_t threads[2];
     pthread_attr_t attribute;
-    volatile int abort_flag = 0;
+    download_abort abort_flag = {PTHREAD_MUTEX_INITIALIZER, 0};
     int have_attribute;
     int created;
     int index;
@@ -792,8 +811,10 @@ rdlp_error_code rdlp_download_selection(
     tracks[1].abort_flag = &abort_flag;
     have_attribute = pthread_attr_init(&attribute) == 0;
     if (have_attribute &&
-        pthread_attr_setstacksize(&attribute, 1024u * 1024u) != 0)
+        pthread_attr_setstacksize(&attribute, 1024u * 1024u) != 0) {
+      pthread_attr_destroy(&attribute);
       have_attribute = 0;
+    }
     created = 0;
     for (index = 0; index < 2; ++index) {
       if (pthread_create(&threads[index], have_attribute ? &attribute : NULL,
@@ -805,13 +826,14 @@ rdlp_error_code rdlp_download_selection(
       pthread_attr_destroy(&attribute);
     if (created < 2) {
       rdlp_error_code track_status = RDLP_ERROR_INTERNAL;
-      abort_flag = 1;
+      request_abort(&abort_flag);
       if (created == 1) {
         pthread_join(threads[0], NULL);
         track_status = tracks[0].result;
+        if (track_status == RDLP_OK)
+          unlink(video_path);
       }
-      unlink(video_path);
-      unlink(audio_path);
+      pthread_mutex_destroy(&abort_flag.lock);
       rdlp_curl_release();
       if (created == 1 && track_status != RDLP_OK) {
         set_error(error, track_status, tracks[0].error.http_status,
@@ -825,10 +847,15 @@ rdlp_error_code rdlp_download_selection(
     }
     pthread_join(threads[0], NULL);
     pthread_join(threads[1], NULL);
+    pthread_mutex_destroy(&abort_flag.lock);
+    /* Only successful workers have published a file owned by this attempt. */
+    if (tracks[0].result != RDLP_OK || tracks[1].result != RDLP_OK) {
+      for (index = 0; index < 2; ++index)
+        if (tracks[index].result == RDLP_OK)
+          unlink(tracks[index].destination);
+    }
     if (tracks[0].result == RDLP_ERROR_CANCELLED ||
         tracks[1].result == RDLP_ERROR_CANCELLED) {
-      unlink(video_path);
-      unlink(audio_path);
       rdlp_curl_release();
       set_error(error, RDLP_ERROR_CANCELLED, 0, 0, "operation cancelled");
       return RDLP_ERROR_CANCELLED;
@@ -841,8 +868,6 @@ rdlp_error_code rdlp_download_selection(
         primary = &tracks[1];
       else
         primary = &tracks[0];
-      unlink(video_path);
-      unlink(audio_path);
       rdlp_curl_release();
       set_error(error, primary->result, primary->error.http_status,
                 (int)primary->error.transport_code, primary->error.message);

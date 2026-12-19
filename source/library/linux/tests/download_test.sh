@@ -44,10 +44,11 @@ done
 
 RETRO_DLP_TEST_DOWNLOAD_URL="https://localhost:$(cat "$port_file")"
 RETRO_DLP_TEST_DOWNLOAD_CA=$certificate
-RETRO_DLP_TEST_DOWNLOAD_REPORT=$fixture_dir/transfers.log
 export RETRO_DLP_TEST_DOWNLOAD_URL RETRO_DLP_TEST_DOWNLOAD_CA
-export RETRO_DLP_TEST_DOWNLOAD_REPORT
-output=$("$binary" 2>&1)
+if ! output=$("$binary" 2>&1); then
+  printf '%s\n' "$output" >&2
+  exit 1
+fi
 expected='PASS: concurrent adaptive downloads, cleanup, cancellation, and mux retention'
 if [ "$output" != "$expected" ]; then
   printf '%s\n' "$output" >&2
