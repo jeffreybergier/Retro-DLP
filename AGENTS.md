@@ -48,13 +48,18 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
   resolution. `--cookies FILE` and `--cookies-default` use Netscape cookies;
   the default path is `~/.retro-dlp/cookies.txt`. `assets install` provisions
   EJS assets. CLI ZIPs require `retro-dlp` and `cacert.pem` together.
-- The implementation tries an ordered Innertube client chain
-  (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`) anonymously,
-  starting with visitor context from the desktop watch page and retaining
-  the leftmost usable format alternative across responses. The
-  top alternative ends the search immediately. If it is missing and cookies
-  are configured, an authenticated pass can improve (but not replace with a
-  worse result) the anonymous selection. H.264/AAC HLS is a last resort and
+- When cookies are configured, the implementation first tries the MWEB
+  Innertube client with account authentication: observed YouTube
+  throttling makes anonymous client-chain downloads slow, while
+  authenticated MWEB player responses yield unthrottled download URLs. If
+  that fast path does not produce the top format alternative, the
+  implementation falls back to an ordered client chain
+  (`VISIONOS` → `TVHTML5`/Samsung → `WEB` Safari → `MWEB`) run
+  anonymously, starting with visitor context from the desktop watch page
+  and retaining the leftmost usable format alternative across responses.
+  The top alternative ends the search immediately. After the anonymous
+  chain, an authenticated pass can still improve (but not replace with a
+  worse result) the selection. H.264/AAC HLS is a last resort and
   requires fragmented MP4; MPEG-TS playlists are unsupported. No PO tokens
   are generated. WebM, VP9, AV1, Opus, transcoding, and yt-dlp selectors remain
   unsupported.

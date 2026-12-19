@@ -352,11 +352,15 @@ static void *run_thread_case(void *opaque) {
   options.cookie_data = cookies;
   options.cookie_data_length = sizeof(cookies) - 1;
   error.struct_size = sizeof(error);
+  /* With credentials the authenticated MWEB fast path reaches the top
+     rung immediately: one watch bootstrap plus one authorized player
+     call, then an early exit (requires_auth would otherwise gate the
+     player response). */
   test->result = rdlp_context_create(&config, &context, &error) ==
                          RDLP_OK &&
                  rdlp_resolve_video(context, "YE7VzlLtp-4", &options,
                                     &selection, &error) == RDLP_OK &&
-                 selection != NULL && test->state.requests == 7 &&
+                 selection != NULL && test->state.requests == 2 &&
                  test->state.saw_clock &&
                  strcmp(rdlp_selection_title(selection),
                          "Public API fixture") == 0;
@@ -418,6 +422,14 @@ typedef struct {
   int order_ok;
 } ladder_fixture;
 
+/* Request order with credentials: [authenticated MWEB fast path: one
+   watch bootstrap + one authenticated MWEB player call] -> [anonymous
+   client chain: one watch bootstrap + up to four anonymous player
+   calls] -> [authenticated improvement pass: one watch bootstrap + up
+   to four authenticated player calls]. Without credentials only the
+   anonymous chain runs. The improvement pass must not start before the
+   anonymous chain finished, and no non-authenticated request may carry
+   a Cookie header. */
 static rdlp_error_code ladder_send(void *opaque,
                                   const rdlp_transport_request *request,
                                   rdlp_transport_response *response,
@@ -470,14 +482,25 @@ static rdlp_error_code ladder_send(void *opaque,
   } else if (strstr(request->url, "/youtubei/v1/player") != NULL) {
     if (authorized) {
       ++fixture->authenticated_players;
-      if (fixture->anonymous_players != 4)
+      /* Authenticated player calls belong either to the fast path
+         (before any anonymous call) or to the improvement pass (after
+         all four anonymous calls). */
+      if (fixture->anonymous_players != 0 && fixture->anonymous_players != 4)
         fixture->order_ok = 0;
-      data = fixture->scenario == 1 ? mid : empty;
+      data = empty;
+      if (fixture->scenario == 1 ||
+          (fixture->scenario == 10 && fixture->authenticated_players > 1))
+        data = mid;
+      else if (fixture->scenario == 11 && fixture->authenticated_players == 1)
+        data = low;
       if (fixture->scenario == 4)
         response->http_status = 429;
     } else {
       ++fixture->anonymous_players;
-      if (fixture->authenticated_players != 0)
+      /* At most one authenticated call (the fast path) may precede the
+         anonymous chain; anything more means the improvement pass ran
+         too early. */
+      if (fixture->authenticated_players > 1)
         fixture->order_ok = 0;
       if (fixture->scenario == 3)
         data = fixture->anonymous_players == 1 ? hls : empty;
@@ -487,6 +510,8 @@ static rdlp_error_code ladder_send(void *opaque,
         data = unplayable;
       else if (fixture->scenario == 9)
         data = client_id != NULL && strcmp(client_id, "2") == 0 ? mid : low;
+      else if (fixture->scenario == 11)
+        data = empty;
       else
         data = (fixture->scenario == 0 || fixture->scenario == 6) &&
                        fixture->anonymous_players == 2 ? mid : low;
@@ -512,17 +537,36 @@ static int resolver_ladder_test(void) {
     int anonymous_players;
     int authenticated_players;
     int hls;
+    int cookies;
   } cases[] = {
-      {"22/18", "22", "Mid", 2, 0, 0},
-      {"22/18", "22", "Mid", 4, 1, 0},
-      {"137+140/22/18", "18", "Low", 4, 4, 0},
-      {"22/18", "hls", "HLS", 4, 0, 1},
-      {"22/18", "18", "Low", 4, 1, 0},
-      {"18/22", "18", "Low", 1, 0, 0},
-      {"137+140/22/18", "22", "Mid", 4, 4, 0},
-      {"22/18", "18", "Challenged", 4, 0, 0},
-      {"22/18", NULL, NULL, 4, 0, 0},
-      {"22/18", "22", "Mid", 4, 0, 0}, /* MWEB supplies the top rung. */
+      /* Fast path finds nothing; anonymous chain #2 hits the top rung
+         and exits before the improvement pass. */
+      {"22/18", "22", "Mid", 2, 1, 0, 1},
+      /* Fast path hits the top rung: early exit, no anonymous chain. */
+      {"22/18", "22", "Mid", 0, 1, 0, 1},
+      /* Fast path and improvement pass find nothing; anonymous finds
+         only low at the last rung. */
+      {"137+140/22/18", "18", "Low", 4, 5, 0, 1},
+      {"22/18", "hls", "HLS", 4, 0, 1, 0},
+      /* Fast path and improvement pass hit HTTP 429; the anonymous
+         chain still supplies low and the tail swallows the HTTP
+         error because a selection exists. */
+      {"22/18", "18", "Low", 4, 2, 0, 1},
+      /* Fast path finds nothing; anonymous #1 hits the top rung and
+         exits before the improvement pass. */
+      {"18/22", "18", "Low", 1, 1, 0, 1},
+      /* Anonymous #2 improves to mid (rung 1); the improvement pass
+         finds nothing better. */
+      {"137+140/22/18", "22", "Mid", 4, 5, 0, 1},
+      {"22/18", "18", "Challenged", 4, 0, 0, 0},
+      {"22/18", NULL, NULL, 4, 0, 0, 0},
+      {"22/18", "22", "Mid", 4, 0, 0, 0}, /* MWEB supplies the top rung. */
+      /* Fast path keeps low (rung 1); the improvement pass improves
+         it to mid (rung 0). */
+      {"22/18", "22", "Mid", 4, 2, 0, 1},
+      /* Fast-path low survives: anonymous and improvement responses
+         find nothing better. */
+      {"22/18", "18", "Low", 4, 5, 0, 1},
   };
   size_t i;
   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -542,7 +586,7 @@ static int resolver_ladder_test(void) {
     config.transport = &transport;
     options.struct_size = sizeof(options);
     options.format_expression = cases[i].expression;
-    if (!cases[i].hls && i < 7) {
+    if (cases[i].cookies) {
       options.cookie_data = cookies;
       options.cookie_data_length = sizeof(cookies) - 1;
     }

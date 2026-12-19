@@ -215,7 +215,11 @@ static YTStatus resolve_exact_selection_document(
 }
 
 /* A complete rung retains the video/audio URLs and metadata from the same
-   response. Earlier clients (and anonymous responses) win equal-rung ties. */
+   response, and equal-rung ties go to the earlier response. The resolver
+   now runs the authenticated MWEB fast path first, then the anonymous
+   client union, then the authenticated improvement pass, so the fast-path
+   selection is the incumbent that later phases may only strictly improve
+   (rung < best_rung replaces; equal or worse rungs are discarded). */
 #define YT_RUNG_HLS (INT_MAX - 1)
 
 typedef struct {
@@ -245,12 +249,15 @@ static int stop_client_search(YTHttpSession *session, YTStatus status) {
   return diagnostic.http_status == 429 || diagnostic.http_status >= 500;
 }
 
+/* mweb_only restricts the client loop to the MWEB client for the
+   authenticated fast path; 0 walks the full anonymous-visible chain. */
 static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
                               const char *video_id, const char *expression,
                               int max_height, int try_adaptive,
                               YTMediaSelection *best, int *best_rung,
                               ResolveFailure *failure,
-                              YTProgressCallback progress, void *opaque) {
+                              YTProgressCallback progress, void *opaque,
+                              int mweb_only) {
   char *version = NULL;
   char *player_url = NULL;
   char *visitor = NULL;
@@ -273,6 +280,8 @@ static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
     char message[128];
     int rung = 0;
     if (yt_innertube_client_at(index, &client) != YT_OK)
+      continue;
+    if (mweb_only && strcmp(client.name, "MWEB") != 0)
       continue;
     if (version != NULL && strcmp(client.name, "MWEB") == 0)
       yt_copy_field(client.version, sizeof(client.version), version);
@@ -399,19 +408,59 @@ YTStatus yt_resolver_resolve(YTHttpSession *session, const char *input,
   if (yt_failure_cache_load(session, failure_key, &status))
     return status;
 
-  status = resolve_phase(session, &account, video_id, format_expression,
-                         max_height, try_adaptive, result, &best_rung,
-                         &failure, progress, opaque);
-  if (status == YT_OK && best_rung != 0 && have_credentials) {
+  /* Retro-DLP-specific heuristic (observed YouTube throttling, not an
+     upstream protocol rule): downloads of the anonymous client-chain
+     formats are heavily throttled, but MWEB player responses with account
+     authentication yield unthrottled URLs. When credentials are
+     configured, try authenticated MWEB first; if it does not produce the
+     top rung, fall back to the anonymous-first client union and keep the
+     authenticated improvement pass. */
+  if (have_credentials) {
+    report_progress(progress, opaque, "using authenticated YouTube cookies");
     status = yt_http_session_set_cookies(session, cookie_file, cookie_data,
-                                        cookie_data_length);
+                                         cookie_data_length);
     if (status == YT_OK)
+      status = yt_account_context_load_cookies(session, cookie_file, &account);
+    if (status == YT_OK) {
+      status = resolve_phase(session, &account, video_id, format_expression,
+                             max_height, try_adaptive, result, &best_rung,
+                             &failure, progress, opaque, 1);
+      if (status == YT_OK && best_rung == 0) {
+        yt_account_context_free(&account);
+        yt_failure_cache_clear(session, failure_key);
+        return YT_OK;
+      }
+      if (status == YT_ERR_CANCELLED || status == YT_ERR_OUT_OF_MEMORY) {
+        yt_account_context_free(&account);
+        return status;
+      }
+      /* Fast path failed or found only a below-top-rung selection: keep
+         the loaded account and its selection (later rungs only improve),
+         and clear the cookie jar so the anonymous fallback stays truly
+         anonymous. */
+      yt_http_session_set_cookies(session, NULL, NULL, 0);
+    } else {
+      memset(&account, 0, sizeof(account));
+      yt_http_session_set_cookies(session, NULL, NULL, 0);
+    }
+  }
+  status = resolve_phase(session, NULL, video_id, format_expression,
+                         max_height, try_adaptive, result, &best_rung,
+                         &failure, progress, opaque, 0);
+  if (status == YT_OK && best_rung != 0 && have_credentials) {
+    /* Re-set the jar: it was cleared before the anonymous phase. Loading
+       cookies again into an already-authenticated account would leak (the
+       parser memsets without freeing); a failed first load already freed
+       its own cookies, so the guard is safe both ways. */
+    status = yt_http_session_set_cookies(session, cookie_file, cookie_data,
+                                         cookie_data_length);
+    if (status == YT_OK && !account.authenticated)
       status = yt_account_context_load_cookies(session, cookie_file, &account);
     if (status == YT_OK) {
       report_progress(progress, opaque, "using authenticated YouTube cookies");
       status = resolve_phase(session, &account, video_id, format_expression,
                              max_height, try_adaptive, result, &best_rung,
-                             &failure, progress, opaque);
+                             &failure, progress, opaque, 0);
     }
   }
   yt_account_context_free(&account);
