@@ -121,6 +121,60 @@
 }
 @end
 
+@implementation RDLPActivityView
+static NSProgressIndicator *footerBar(NSView *parent,NSRect frame,BOOL small) {
+  NSProgressIndicator *bar=[[[NSProgressIndicator alloc] initWithFrame:frame] autorelease];
+  if(small) [bar setControlSize:NSSmallControlSize];
+  [bar setIndeterminate:NO]; [bar setMinValue:0]; [parent addSubview:bar];
+  return bar;
+}
+static NSTextField *footerLabel(NSView *parent,NSString *title,CGFloat y) {
+  NSTextField *label=[RDLPLibraryViews fieldInView:parent frame:NSMakeRect(0,y,53,14) editable:NO];
+  [label setSelectable:NO]; [label setFont:[NSFont systemFontOfSize:10]];
+  [[label cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+  [label setStringValue:title]; [label setToolTip:title];
+  return label;
+}
+static void showFooterProgress(NSProgressIndicator *bar,NSDictionary *progress) {
+  double expected=[[progress objectForKey:@"expected"] doubleValue];
+  [bar setMaxValue:MAX(expected,1)];
+  [bar setDoubleValue:expected>0?MAX(0,MIN(expected,[[progress objectForKey:@"completed"] doubleValue])):0];
+}
++ (RDLPActivityView *)inFooterOfView:(NSView *)view;
+{
+  RDLPActivityView *activity=[[[self alloc] initWithFrame:NSMakeRect([view bounds].size.width-180,0,160,32)] autorelease];
+  [activity setAutoresizingMask:NSViewMinXMargin]; [view addSubview:activity];
+  return activity;
+}
+- (id)initWithFrame:(NSRect)frame;
+{
+  self=[super initWithFrame:frame]; if(!self) return nil;
+  single_=footerBar(self,NSMakeRect(20,10,140,12),NO);
+  video_=footerBar(self,NSMakeRect(55,17,105,11),YES);
+  audio_=footerBar(self,NSMakeRect(55,3,105,11),YES);
+  videoLabel_=footerLabel(self,NSLocalizedString(@"Downloading video", nil),16);
+  audioLabel_=footerLabel(self,NSLocalizedString(@"Downloading audio", nil),2);
+  [video_ setToolTip:[videoLabel_ stringValue]]; [audio_ setToolTip:[audioLabel_ stringValue]];
+  [self setHidden:YES];
+  return self;
+}
+- (void)setProgress:(NSDictionary *)progress status:(NSString *)status;
+{
+  BOOL active=[[progress objectForKey:@"active"] boolValue];
+  NSDictionary *tracks=[progress objectForKey:@"tracks"];
+  BOOL adaptive=active && tracks!=nil;
+  [self setHidden:!active]; [single_ setHidden:adaptive];
+  [video_ setHidden:!adaptive]; [videoLabel_ setHidden:!adaptive];
+  [audio_ setHidden:!adaptive]; [audioLabel_ setHidden:!adaptive];
+  if(adaptive) {
+    showFooterProgress(video_,[tracks objectForKey:@"video"]);
+    showFooterProgress(audio_,[tracks objectForKey:@"audio"]);
+  } else if(active) {
+    showFooterProgress(single_,progress); [single_ setToolTip:status];
+  }
+}
+@end
+
 @implementation RDLPLibraryViews
 + (BOOL)isSidebarGroup:(id)item {
   return [item isEqual:@"System"] || [item isEqual:@"Added Playlists"] || [item isEqual:@"My Playlists"] || [item isEqual:@"Unsupported Playlists"];

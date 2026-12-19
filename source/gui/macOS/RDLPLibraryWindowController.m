@@ -283,11 +283,9 @@ static const CGFloat RDLPStatusBarHeight=32.0;
   [root addSubview:split]; [self splitView:split resizeSubviewsWithOldSize:NSZeroSize];
   [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowBecameKey:)
     name:NSWindowDidBecomeKeyNotification object:window];
-  status_=[RDLPLibraryViews fieldInView:root frame:NSMakeRect(12,7,MAX(0,bounds.size.width-190),18) editable:NO];
+  status_=[RDLPLibraryViews fieldInView:root frame:NSMakeRect(12,7,MAX(0,bounds.size.width-200),18) editable:NO];
   [status_ setAutoresizingMask:NSViewWidthSizable];
-  queueProgress_=[[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(bounds.size.width-160,10,140,12)] autorelease];
-  [queueProgress_ setIndeterminate:NO]; [queueProgress_ setMinValue:0]; [queueProgress_ setHidden:YES];
-  [queueProgress_ setAutoresizingMask:NSViewMinXMargin]; [root addSubview:queueProgress_];
+  queueProgress_=[RDLPActivityView inFooterOfView:root];
   [[status_ cell] setLineBreakMode:NSLineBreakByTruncatingTail];
   if([window respondsToSelector:@selector(setContentBorderThickness:forEdge:)]) {
     [window setAutorecalculatesContentBorderThickness:NO forEdge:NSMinYEdge];
@@ -923,14 +921,7 @@ static const CGFloat RDLPStatusBarHeight=32.0;
   (void)sender;
   [status_ setStringValue:[library_ status]];
   [status_ setToolTip:[library_ status]];
-  NSDictionary *progress=[library_ activityProgress];
-  BOOL active=[[progress objectForKey:@"active"] boolValue];
-  double expected=[[progress objectForKey:@"expected"] doubleValue];
-  [queueProgress_ setHidden:!active];
-  [queueProgress_ setIndeterminate:NO];
-  [queueProgress_ setMaxValue:MAX(expected,1)];
-  [queueProgress_ setDoubleValue:MAX(0,MIN(MAX(expected,1),[[progress objectForKey:@"completed"] doubleValue]))];
-  [queueProgress_ setToolTip:[library_ status]];
+  [queueProgress_ setProgress:[library_ activityProgress] status:[library_ status]];
   [queueWindow_ refreshStatus];
 }
 

@@ -1,6 +1,7 @@
 /* Run the same bridge regressions inside both offline native test apps. */
-#include <retrodlp/retrodlp.h>
+#include <retrodlp/download.h>
 @interface RDLPLibrary (StatusTesting)
+- (void)downloadEvent:(rdlp_download_event_type)type completed:(uint64_t)completed expected:(uint64_t)expected;
 - (void)showStatus:(NSString *)message;
 - (void)resolverEvent:(rdlp_event_type)type;
 - (void)progress:(NSString *)phase completed:(uint64_t)completed expected:(uint64_t)expected;
@@ -87,10 +88,28 @@ static void testSharedStatus(NSString *base) {
     [[[library activityProgress] objectForKey:@"expected"] intValue]==1 &&
     [[library status] hasPrefix:@"Video ("] && [[library status] hasSuffix:@" Mbps)"] &&
     [[library status] rangeOfString:@"%"].location==NSNotFound,@"Unknown transfer length has an empty determinate track and still shows speed");
-  [library progress:@"Combining audio and video…" completed:0 expected:0 step:9 total:10]; statusWait(0.01);
+  statusRequire([library respondsToSelector:@selector(downloadEvent:completed:expected:)],@"Download events can update independent adaptive tracks");
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO completed:10 expected:0]; statusWait(0.01);
+  NSDictionary *videoTrack=[[[library activityProgress] objectForKey:@"tracks"] objectForKey:@"video"];
+  statusRequire([[videoTrack objectForKey:@"completed"] intValue]==10 && [[videoTrack objectForKey:@"expected"] intValue]==0,
+    @"Unknown-length adaptive track reports actual bytes without inventing a total");
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO completed:25 expected:100];
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO completed:50 expected:200]; statusWait(0.01);
+  NSDictionary *tracks=[[library activityProgress] objectForKey:@"tracks"];
+  statusRequire([[[tracks objectForKey:@"audio"] objectForKey:@"completed"] intValue]==25 &&
+    [[[tracks objectForKey:@"audio"] objectForKey:@"expected"] intValue]==100 &&
+    [[[tracks objectForKey:@"video"] objectForKey:@"completed"] intValue]==50 &&
+    [[[tracks objectForKey:@"video"] objectForKey:@"expected"] intValue]==200 &&
+    [[library status] hasPrefix:@"Downloading"],@"Interleaved events keep each track's bytes and a stable phase label");
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO completed:100 expected:100]; statusWait(0.01);
+  tracks=[[library activityProgress] objectForKey:@"tracks"];
+  statusRequire([[[tracks objectForKey:@"audio"] objectForKey:@"completed"] intValue]==100 &&
+    [[[tracks objectForKey:@"video"] objectForKey:@"completed"] intValue]==50,@"A finished track stays full while its sibling continues");
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_MUXING completed:0 expected:0]; statusWait(0.01);
+  statusRequire(![[library activityProgress] objectForKey:@"tracks"],@"Muxing restores the single phase bar");
   statusRequire([[[library activityProgress] objectForKey:@"completed"] intValue]==9 &&
     [[[library activityProgress] objectForKey:@"expected"] intValue]==10 &&
-    [[library status] isEqualToString:@"Combining audio and video…"],@"Combining resumes phase progress without percent or byte speed text");
+    [[library status] isEqualToString:@"Combining…"],@"Combining resumes phase progress without percent or byte speed text");
   [library progress:@"Finishing download…" completed:0 expected:0 step:10 total:10]; statusWait(0.01);
   statusRequire([[[library activityProgress] objectForKey:@"completed"] intValue]==10,@"Finishing fills the phase bar");
 

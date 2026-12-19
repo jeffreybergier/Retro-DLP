@@ -17,8 +17,9 @@ Retro-DLP integrates several open source projects into 1 working solution:
 Retro-DLP follows part of yt-dlp's process for resolving YouTube videos. It
 downloads the player JavaScript and uses QuickJS to resolve media URL challenges.
 It then downloads either a progressive MP4 or separate video and audio tracks.
-For separate tracks, L-SMASH muxes them into an MP4 file containing H.264 video
-and AAC audio without re-encoding.
+Separate tracks download in parallel, with independent progress meters in the
+Mac and iPhone apps. L-SMASH then combines the tracks into an MP4 containing
+H.264 video and AAC audio without re-encoding.
 
 The main thing that distinguishes it from yt-dlp is that it is written in C and
 depends only on C libraries and thus can run on basically any device, no matter

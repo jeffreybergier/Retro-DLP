@@ -50,7 +50,8 @@ static void pump(void) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWi
   return [NSDictionary dictionaryWithObjectsAndKeys:
     [NSNumber numberWithBool:[self isBusy] && [[self status] length]>0],@"active",
     [testProgress_ objectForKey:@"processed"]?:@0,@"completed",
-    [testProgress_ objectForKey:@"total"]?:@0,@"expected",nil];
+    [testProgress_ objectForKey:@"total"]?:@0,@"expected",
+    [testProgress_ objectForKey:@"tracks"],@"tracks",nil];
 }
 - (NSDictionary *)queueProgress { return testProgress_?testProgress_:[super queueProgress]; }
 - (BOOL)isBusy { return testBusy_ || [[testProgress_ objectForKey:@"active"] boolValue] || [super isBusy]; }
@@ -697,11 +698,24 @@ static void testPlaylistSwipeDeletion(UIWindow *window,NSString *directory) {
     [library_ setTestStatus:@"Downloading"]; [root refresh:nil]; pump();
     require(![barProgress isHidden] && [barProgress progress]>0.59f && [barProgress progress]<0.61f && CGRectEqualToRect(homeTableFrame,[[root tableView] frame]),@"Toolbar progress preserves table geometry");
     screenshot(window_,[documents_ stringByAppendingPathComponent:@"toolbar-progress.png"]);
+    NSDictionary *adaptive=@{@"active":@YES,@"tracks":@{
+      @"video":@{@"completed":@38,@"expected":@100},@"audio":@{@"completed":@86,@"expected":@100}}};
+    [library_ setTestProgress:adaptive]; [library_ setTestStatus:@"Downloading (2.1 Mbps)"];
+    [root refresh:nil]; pump();
+    UIProgressView *videoProgress=[bar valueForKey:@"video_"], *audioProgress=[bar valueForKey:@"audio_"];
+    require([barProgress isHidden] && ![videoProgress isHidden] && ![audioProgress isHidden] &&
+      fabsf([videoProgress progress]-0.38f)<0.01f && fabsf([audioProgress progress]-0.86f)<0.01f &&
+      CGRectGetMaxX([videoProgress frame])<CGRectGetMinX([[bar valueForKey:@"audioLabel_"] frame]) &&
+      CGRectContainsRect([bar bounds],[audioProgress frame]) && [bar frame].size.width<=[bar maximumWidth] &&
+      CGRectEqualToRect(homeTableFrame,[[root tableView] frame]),@"Adaptive toolbar fits two independent tracks beside Queue without shifting the table");
+    require([[videoProgress accessibilityLabel] isEqualToString:@"Video"] && [[audioProgress accessibilityLabel] isEqualToString:@"Audio"],@"VoiceOver can distinguish the track meters");
+    screenshot(window_,[documents_ stringByAppendingPathComponent:@"toolbar-adaptive-progress.png"]);
     [bar setStatus:@"A very long download status that must fit beside the queue button without obscuring it" progress:[library_ activityProgress] busy:NO];
     require([bar frame].size.width<=[bar maximumWidth],@"Long status fits beside Queue");
     [library_ setTestProgress:nil]; [root refresh:nil]; pump();
     [library_ setTestBusy:YES]; [root refresh:nil]; pump();
-    require(![barProgress isHidden] && [barProgress progress]==0 && [[[[[root toolbarItems] lastObject] customView] subviews] count]==0,@"Active work always shows a determinate track without a spinner");
+    require(![barProgress isHidden] && [barProgress progress]==0 && [videoProgress isHidden] && [audioProgress isHidden] &&
+      [[[[[root toolbarItems] lastObject] customView] subviews] count]==0,@"Non-adaptive work restores the single determinate track without a spinner");
     [library_ setTestBusy:NO]; [root refresh:nil]; pump();
     [root queue:nil]; pump(); pump();
     UINavigationController *queueModal=(UINavigationController *)[navigation_ presentedViewController];

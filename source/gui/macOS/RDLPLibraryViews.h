@@ -14,6 +14,15 @@
 @interface RDLPLibrarySplitView : NSSplitView
 @end
 
+/* Main-thread, fixed-height footer with single and adaptive progress modes. */
+@interface RDLPActivityView : NSView {
+  NSProgressIndicator *single_, *video_, *audio_;
+  NSTextField *videoLabel_, *audioLabel_;
+}
++ (RDLPActivityView *)inFooterOfView:(NSView *)view;
+- (void)setProgress:(NSDictionary *)progress status:(NSString *)status;
+@end
+
 @interface RDLPLibraryViews : NSObject
 + (BOOL)isSidebarGroup:(id)item;
 + (NSString *)groupForPlaylist:(NSDictionary *)playlist;

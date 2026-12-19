@@ -42,6 +42,17 @@ static void requireCondition(BOOL condition,NSString *message) {
     [NSException raise:@"RDLPToolbarTest" format:@"%@",message];
   }
 }
+static void captureAdaptiveFooter(NSString *path) {
+  if(![[NSFileManager defaultManager] fileExistsAtPath:@"/tmp/retrodlp-capture-progress"]) return;
+  [[NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture"
+    arguments:[NSArray arrayWithObjects:@"-x",path,nil]] waitUntilExit];
+}
+static void checkAdaptiveFooter(NSView *footer) {
+  NSProgressIndicator *single=[footer valueForKey:@"single_"], *video=[footer valueForKey:@"video_"], *audio=[footer valueForKey:@"audio_"];
+  requireCondition(![footer isHidden] && [single isHidden] && ![video isHidden] && ![audio isHidden] &&
+    [video doubleValue]==38000 && [video maxValue]==100000 && [audio doubleValue]==86000 && [audio maxValue]==100000 &&
+    NSMinY([video frame])>=NSMaxY([audio frame]),@"The footer stacks distinct video and audio tracks without overlap");
+}
 /* Exercise the modern CGFloat-returning selector even on the Tiger runner. */
 @interface RDLPBackingScaleProbe : NSObject
 - (CGFloat)backingScaleFactor;
@@ -782,6 +793,7 @@ static void testQueueWindow(RDLPLibrary *library) {
       [NSArray arrayWithObjects:newest,variant,nil]]==newest,@"Equal states must retain newest-first ordering");
     requireCondition([policy representativeJobForEntry:entry playlist:@"unrelated" jobs:fixtureJobs]==nil,
       @"Representative jobs must stay within the requested playlist");
+    [RDLPLibrary savePreferredFormat:[complete objectForKey:@"format"]];
     window_=[[RDLPLibraryWindowController alloc] initWithLibrary:library_];
     requireCondition(![[window_ valueForKey:@"listLoading_"] boolValue] && [window_ valueForKey:@"rows_"]!=nil,@"Mac initial rows are ready before showing the window");
     NSArray *initialRows=[[window_ valueForKey:@"videoRows_"] retain];
@@ -848,6 +860,18 @@ static void testQueueWindow(RDLPLibrary *library) {
       requireCondition(![column isEditable],@"Queue status and text cells are read-only");
     }
     requireCondition([[window_ valueForKey:@"queueProgress_"] superview]==[status superview] && [[window_ valueForKey:@"queueProgress_"] isHidden],@"Idle queue progress stays in the app-wide status bar");
+    [library_ setValue:[NSNumber numberWithBool:YES] forKey:@"busy_"];
+    [library_ downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO completed:38000 expected:100000]; statusWait(0.5);
+    [library_ downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO completed:86000 expected:100000];
+    [[window_ window] makeKeyAndOrderFront:nil]; pump();
+    checkAdaptiveFooter([window_ valueForKey:@"queueProgress_"]);
+    captureAdaptiveFooter(@"/tmp/retrodlp-adaptive-mac-library.png");
+    [window_ showQueue:nil]; pump();
+    checkAdaptiveFooter([[window_ valueForKey:@"queueWindow_"] valueForKey:@"progress_"]);
+    captureAdaptiveFooter(@"/tmp/retrodlp-adaptive-mac-queue.png");
+    [window_ hideQueue:nil];
+    [library_ downloadEvent:RDLP_DOWNLOAD_EVENT_MUXING completed:0 expected:0]; pump();
+    [library_ setValue:[NSNumber numberWithBool:NO] forKey:@"busy_"]; [library_ showStatus:@""];
     NSArray *ordered=[window_ valueForKey:@"queueRows_"];
     requireCondition([ordered count]==3 && [queueTable numberOfRows]==3,@"Each download quality gets one row with no group rows");
     NSUInteger queueIndex; long long previousID=0;
@@ -1031,7 +1055,8 @@ static void testQueueWindow(RDLPLibrary *library) {
     [toolbarButton(window_,@"downloads") performClick:nil]; pump();
     selectRow(window_,@"queue_",1);
     download=[window_ menuForToolbarIdentifier:@"download"];
-    requireCondition([[choice(download,@"Retry") title] isEqualToString:@"Retry — High"],@"Retry explicitly names the original job quality");
+    NSString *failedQuality=[RDLPLibrary qualityLabelForFormat:[[window_ selectedJob] objectForKey:@"format"]];
+    requireCondition([[choice(download,@"Retry") title] isEqualToString:[NSString stringWithFormat:@"Retry — %@",failedQuality]],@"Retry explicitly names the original job quality");
     testContextMenuActions(window_);
     requireCondition([choice(download,@"Download Quality") submenu]!=nil,@"Download quality is accessible in the toolbar menu");
     invoke(window_,choice(quality,@"Med"));
@@ -1084,7 +1109,7 @@ static void testQueueWindow(RDLPLibrary *library) {
     selectRow(window_,@"table_",0);
     download=[window_ menuForToolbarIdentifier:@"download"];
     [toolbarButton(window_,@"download") performClick:nil]; pump();
-    requireCondition([[library_ jobsForPlaylist:nil completedOnly:NO] count]==initialJobCount+1 && [[RDLPLibrary preferredFormat] isEqualToString:@"136+140/135+140/18"] && [library_ isPaused],@"Download primary click adds the preferred High quality without deleting the existing Low file");
+    requireCondition([[library_ jobsForPlaylist:nil completedOnly:NO] count]==initialJobCount+1 && [[RDLPLibrary preferredFormat] isEqualToString:[[RDLPLibrary qualityFormats] objectAtIndex:2]] && [library_ isPaused],@"Download primary click adds the preferred High quality without deleting the existing Low file");
     selectRow(window_,@"sidebar_",1);
     NSString *selectedKey=[[[window_ valueForKey:@"selectedPlaylist_"] copy] autorelease];
     [outline collapseItem:@"My Playlists"];
@@ -1141,7 +1166,11 @@ static void testQueueWindow(RDLPLibrary *library) {
     requireToolbarDefault(window_,@"library",@selector(sync:));
     RDLPToolbarButton *toolbarSync=toolbarButton(window_,@"library");
     [NSApp sendAction:[toolbarSync action] to:[toolbarSync target] from:toolbarSync];
-    requireCondition([library_ isBusy] && ![[[library_ queueProgress] objectForKey:@"active"] boolValue] && ![[window_ valueForKey:@"queueProgress_"] isHidden] && ![[window_ valueForKey:@"queueProgress_"] isIndeterminate] && [[window_ valueForKey:@"queueProgress_"] maxValue]>0,@"Metadata work uses determinate phase progress");
+    RDLPActivityView *footer=[window_ valueForKey:@"queueProgress_"];
+    NSProgressIndicator *phaseBar=[footer valueForKey:@"single_"];
+    requireCondition([library_ isBusy] && ![[[library_ queueProgress] objectForKey:@"active"] boolValue] &&
+      ![footer isHidden] && ![phaseBar isHidden] && ![phaseBar isIndeterminate] && [phaseBar maxValue]>0,
+      @"Metadata work uses determinate phase progress");
     requireCondition(![toolbarButton(window_,@"library") isDefaultEnabled] && [toolbarButton(window_,@"library") menu]!=nil && ![window_ validateMenuItem:syncItem] && ![toolbarButton(window_,@"remove") isDefaultEnabled],@"Active sync disables the default action and deletion while the Library menu remains available");
     requireCondition([library_ operationCount]==1 && [toolbarButton(window_,@"cookies") isDefaultEnabled] &&
       ![window_ validateMenuItem:choice(cookiesMenu,@"Import Cookies…")],@"Active sync disables cookie changes while its menu and export guide remain available");

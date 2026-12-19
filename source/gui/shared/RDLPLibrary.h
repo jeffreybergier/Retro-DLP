@@ -40,7 +40,7 @@ extern NSString * const RDLPLibraryDownloadDidComplete;
 @private
   void *store_;
   AIStoreObserver *storeObserver_;
-  NSLock *lock_, *cancelLock_;
+  NSLock *lock_, *cancelLock_, *transferLock_;
   id platformStorage_;
   NSMutableArray *commands_;
   NSDictionary *activeCommand_;
@@ -54,6 +54,11 @@ extern NSString * const RDLPLibraryDownloadDidComplete;
   NSString *lastPhase_;
   double transferStarted_;
   unsigned long long transferCompleted_, transferExpected_;
+  /* Track callbacks share these counters under transferLock_; only the main
+     thread accesses the display snapshot. Index 0 is video, 1 is audio. */
+  struct { unsigned long long completed, expected; BOOL seen; } track_[2];
+  double adaptiveStarted_, lastAdaptiveProgress_;
+  NSDictionary *displayTracks_;
   NSMutableArray *errors_;
   BOOL queueRun_;
   NSUInteger queueProcessed_, queueFailed_, queueCancelled_;
@@ -99,9 +104,10 @@ extern NSString * const RDLPLibraryDownloadDidComplete;
 - (BOOL)playlist:(NSString *)key containsVideo:(NSString *)video;
 - (NSArray *)jobsForPlaylist:(NSString *)key completedOnly:(BOOL)completed;
 - (NSString *)status;
-/* Determinate activity: phase steps, or bytes during each media transfer,
-   separate from queue attempt counts. Empty status is idle. Active status stays
-   visible; each idle status expires after ten seconds. */
+/* Activity progress contains active/completed/expected for a single bar.
+   During adaptive transfers, use the optional tracks dictionary instead: video
+   and audio each have completed/expected byte counts (zero total = unknown).
+   Separate from queue attempt counts; idle status expires after ten seconds. */
 - (NSDictionary *)activityProgress;
 /* Main-thread alert queue; errors never replace status text. */
 - (void)reportListError:(NSString *)detail;

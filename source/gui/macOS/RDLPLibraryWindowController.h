@@ -5,7 +5,7 @@
 #import "RDLPListLoader.h"
 #import "RDLPDownloadPolicy.h"
 #import "RDLPLibraryMenus.h"
-@class RDLPQueueWindowController;
+@class RDLPQueueWindowController, RDLPActivityView;
 @interface RDLPLibraryWindowController : NSWindowController <RDLPLibraryMenuContext, AISplitViewDelegate> {
   AICollectionTableAdapter *tableCollection_, *queueCollection_;
   AICollectionOutlineAdapter *sidebarCollection_;
@@ -23,7 +23,7 @@
   NSMutableDictionary *sidebarItems_;
   BOOL sidebarLoaded_;
   NSTextField *input_, *status_, *customFormat_, *customError_, *customSummary_;
-  NSProgressIndicator *queueProgress_;
+  RDLPActivityView *queueProgress_;
   NSMutableDictionary *toolbarItems_;
   NSAlert *confirmation_;
   NSDictionary *confirmationRequest_;

@@ -2,12 +2,13 @@
 #import "RDLPLibrary.h"
 
 /* Owns the queue window; library actions and row data remain with its owner. */
+@class RDLPActivityView;
 @interface RDLPQueueWindowController : NSWindowController {
   id owner_;
   RDLPLibrary *library_;
   NSTableView *queue_;
   NSTextField *status_;
-  NSProgressIndicator *progress_;
+  RDLPActivityView *progress_;
   NSMutableDictionary *toolbarItems_;
   BOOL didRestoreFrame_;
 }

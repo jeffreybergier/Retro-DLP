@@ -215,6 +215,7 @@ static int listCancelled(void *context) { return [(RDLPListLoader *)context isCa
 - (void)clearStatus;
 - (void)displayProgress:(NSDictionary *)progress;
 - (void)resolverEvent:(rdlp_event_type)type;
+- (void)downloadEvent:(rdlp_download_event_type)type completed:(uint64_t)completed expected:(uint64_t)expected;
 - (void)queuePlaylistInput:(NSString *)input adding:(BOOL)adding;
 - (void)queueVideoInput:(NSString *)input;
 - (void)progress:(NSString *)phase completed:(uint64_t)completed expected:(uint64_t)expected;
@@ -233,19 +234,9 @@ static void service_changed(void *context) {
   [(RDLPLibrary *)context storeCommitted];
 }
 static void download_callback(const rdlp_download_event *event,void *context) {
-  NSString *phase;
-  NSUInteger step=0;
   if(!event) return;
   NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
-  switch(event->type) {
-    case RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO: phase=NSLocalizedString(@"Downloading audio", nil); break;
-    case RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO: phase=NSLocalizedString(@"Downloading video", nil); break;
-    case RDLP_DOWNLOAD_EVENT_DOWNLOADING_MEDIA: phase=NSLocalizedString(@"Downloading", nil); break;
-    case RDLP_DOWNLOAD_EVENT_MUXING: step=9; phase=NSLocalizedString(@"Combining audio and video…", nil); break;
-    case RDLP_DOWNLOAD_EVENT_CLEANING_UP: step=10; phase=NSLocalizedString(@"Finishing download…", nil); break;
-    default: phase=NSLocalizedString(@"Downloading", nil); break;
-  }
-  [(RDLPLibrary *)context progress:phase completed:event->completed_bytes expected:event->expected_bytes step:step total:10];
+  [(RDLPLibrary *)context downloadEvent:event->type completed:event->completed_bytes expected:event->expected_bytes];
   [pool drain];
 }
 @implementation RDLPLibrary
@@ -359,7 +350,8 @@ static void download_callback(const rdlp_download_event *event,void *context) {
 - (id)initWithSupportDirectory:(NSString *)support downloadDirectory:(NSString *)root;
 {
   self=[super init]; if(!self) return nil;
-  support_=[support copy]; root_=[root copy]; lock_=[[NSLock alloc] init]; cancelLock_=[[NSLock alloc] init]; commands_=[[NSMutableArray alloc] init];
+  support_=[support copy]; root_=[root copy]; lock_=[[NSLock alloc] init]; cancelLock_=[[NSLock alloc] init];
+  transferLock_=[[NSLock alloc] init]; commands_=[[NSMutableArray alloc] init];
   cookies_=[[support stringByAppendingPathComponent:@"cookies.txt"] copy];
   ca_=[[[NSBundle mainBundle] pathForResource:@"cacert" ofType:@"pem"] copy];
   assets_=[[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"ejs"];
@@ -390,6 +382,7 @@ static void download_callback(const rdlp_download_event *event,void *context) {
   [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [storeObserver_ invalidate]; [storeObserver_ release];
   [lastPhase_ release]; [errors_ release];
+  [displayTracks_ release]; [transferLock_ release];
   [platformStorage_ release];
   rdapp_store_close(store_); [lock_ release]; [cancelLock_ release]; [commands_ release]; [activeCommand_ release]; [support_ release]; [root_ release];
   [ca_ release]; [assets_ release]; [cookies_ release]; [status_ release]; [super dealloc];
@@ -416,7 +409,8 @@ static void download_callback(const rdlp_download_event *event,void *context) {
   return [NSDictionary dictionaryWithObjectsAndKeys:
     [NSNumber numberWithBool:busy_ && [status_ length]>0],@"active",
     [NSNumber numberWithUnsignedLongLong:transferCompleted_],@"completed",
-    [NSNumber numberWithUnsignedLongLong:transferExpected_],@"expected",nil];
+    [NSNumber numberWithUnsignedLongLong:transferExpected_],@"expected",
+    displayTracks_,@"tracks",nil];
 }
 - (void)reportError:(NSString *)title detail:(NSString *)detail;
 {
@@ -634,6 +628,48 @@ static void download_callback(const rdlp_download_event *event,void *context) {
   }
   if(phase) [self progress:phase completed:0 expected:0 step:step total:total];
 }
+static NSDictionary *byteProgress(uint64_t completed,uint64_t expected) {
+  return [NSDictionary dictionaryWithObjectsAndKeys:
+    [NSNumber numberWithUnsignedLongLong:completed],@"completed",
+    [NSNumber numberWithUnsignedLongLong:expected],@"expected",nil];
+}
+- (void)downloadEvent:(rdlp_download_event_type)type completed:(uint64_t)completed expected:(uint64_t)expected;
+{
+  if(type==RDLP_DOWNLOAD_EVENT_MUXING)
+    [self progress:NSLocalizedString(@"Combining audio and video…", nil) completed:0 expected:0 step:9 total:10];
+  else if(type==RDLP_DOWNLOAD_EVENT_CLEANING_UP)
+    [self progress:NSLocalizedString(@"Finishing download…", nil) completed:0 expected:0 step:10 total:10];
+  else if(type!=RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO && type!=RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO)
+    [self progress:NSLocalizedString(@"Downloading", nil) completed:completed expected:expected];
+  else {
+    NSUInteger index=type==RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO?0:1;
+    /* Only adaptive events arrive from multiple threads. Their join precedes
+       muxing and completion. Serialize sampling and enqueuing the snapshot. */
+    [transferLock_ lock];
+    struct timeval time; gettimeofday(&time,NULL);
+    double now=(double)time.tv_sec+(double)time.tv_usec/1000000.0;
+    if(!adaptiveStarted_) adaptiveStarted_=now;
+    if(!expected) expected=track_[index].expected;
+    BOOL changed=completed!=track_[index].completed || expected!=track_[index].expected;
+    BOOL publish=!track_[index].seen || (changed && (expected!=track_[index].expected ||
+      !track_[index].completed || (expected && completed>=expected) || now-lastAdaptiveProgress_>=0.25));
+    track_[index].seen=YES; track_[index].completed=completed; track_[index].expected=expected;
+    if(publish) {
+      lastAdaptiveProgress_=now;
+      NSDictionary *tracks=[NSDictionary dictionaryWithObjectsAndKeys:
+        byteProgress(track_[0].completed,track_[0].expected),@"video",
+        byteProgress(track_[1].completed,track_[1].expected),@"audio",nil];
+      NSString *phase=NSLocalizedString(@"Downloading", nil);
+      double bytes=(double)track_[0].completed+(double)track_[1].completed;
+      NSString *message=bytes>0 && now>adaptiveStarted_?
+        [NSString stringWithFormat:NSLocalizedString(@"%@ (%.1f Mbps)", nil),phase,bytes*8.0/(now-adaptiveStarted_)/1000000.0]:
+        [NSString stringWithFormat:NSLocalizedString(@"%@…", nil),phase];
+      NSDictionary *update=[NSDictionary dictionaryWithObjectsAndKeys:message,@"message",tracks,@"tracks",nil];
+      [self performSelectorOnMainThread:@selector(displayProgress:) withObject:update waitUntilDone:NO];
+    }
+    [transferLock_ unlock];
+  }
+}
 - (void)progress:(NSString *)phase completed:(uint64_t)completed expected:(uint64_t)expected;
 { [self progress:phase completed:completed expected:expected step:0 total:1]; }
 - (void)progress:(NSString *)phase completed:(uint64_t)completed expected:(uint64_t)expected
@@ -665,7 +701,8 @@ static void download_callback(const rdlp_download_event *event,void *context) {
 }
 - (void)displayProgress:(NSDictionary *)progress;
 {
-  if(stopping_) return;
+  if(stopping_ || !busy_) return;
+  [displayTracks_ release]; displayTracks_=[[progress objectForKey:@"tracks"] retain];
   transferCompleted_=[[progress objectForKey:@"completed"] unsignedLongLongValue];
   transferExpected_=[[progress objectForKey:@"expected"] unsignedLongLongValue];
   [self showStatus:[progress objectForKey:@"message"]];
@@ -851,6 +888,7 @@ static void download_callback(const rdlp_download_event *event,void *context) {
     ([[command objectForKey:@"type"] isEqualToString:@"download"] ||
      [[command objectForKey:@"type"] isEqualToString:@"addVideo"])?10:5;
   operationStep_=0; lastProgress_=0;
+  memset(track_,0,sizeof(track_)); adaptiveStarted_=0; lastAdaptiveProgress_=0;
   [lastPhase_ release]; lastPhase_=nil;
   NSString *type=[command objectForKey:@"type"];
   if(![type isEqualToString:@"reconcile"]) [self showStatus:[type isEqualToString:@"download"]?NSLocalizedString(@"Resolving video…", nil):
@@ -911,6 +949,7 @@ static void download_callback(const rdlp_download_event *event,void *context) {
   }
   [activeCommand_ release]; activeCommand_=nil;
   busy_=NO; transferCompleted_=0; transferExpected_=0;
+  [displayTracks_ release]; displayTracks_=nil;
   activeJob_=0;
   if(!stopping_) { [self showStatus:status]; [self changed];
     /* Acquire the next worker's reference before releasing this one so iOS

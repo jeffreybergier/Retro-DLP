@@ -77,10 +77,9 @@
 
   [queue setFrame:NSMakeRect(0,32,bounds.size.width,MAX(0,bounds.size.height-32))];
   [queue setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable]; [root addSubview:queue];
-  status_=[RDLPLibraryViews fieldInView:root frame:NSMakeRect(12,7,MAX(0,bounds.size.width-190),18) editable:NO];
+  status_=[RDLPLibraryViews fieldInView:root frame:NSMakeRect(12,7,MAX(0,bounds.size.width-200),18) editable:NO];
   [status_ setAutoresizingMask:NSViewWidthSizable]; [[status_ cell] setLineBreakMode:NSLineBreakByTruncatingTail];
-  progress_=[[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(bounds.size.width-160,10,140,12)] autorelease];
-  [progress_ setMinValue:0]; [progress_ setAutoresizingMask:NSViewMinXMargin]; [root addSubview:progress_];
+  progress_=[RDLPActivityView inFooterOfView:root];
   NSToolbar *toolbar=[[[NSToolbar alloc] initWithIdentifier:@"RetroDLPQueueToolbar"] autorelease];
   [toolbar setDelegate:(id)self]; [toolbar setDisplayMode:NSToolbarDisplayModeIconAndLabel];
   [window setToolbar:toolbar]; [RDLPAppKit useExpandedToolbar:window];
@@ -147,9 +146,6 @@
 - (void)refreshStatus;
 {
   [status_ setStringValue:[library_ status]]; [status_ setToolTip:[library_ status]];
-  NSDictionary *progress=[library_ activityProgress]; BOOL active=[[progress objectForKey:@"active"] boolValue];
-  double expected=[[progress objectForKey:@"expected"] doubleValue];
-  [progress_ setHidden:!active]; [progress_ setIndeterminate:NO];
-  [progress_ setMaxValue:MAX(expected,1)]; [progress_ setDoubleValue:MAX(0,MIN(MAX(expected,1),[[progress objectForKey:@"completed"] doubleValue]))];
+  [progress_ setProgress:[library_ activityProgress] status:[library_ status]];
 }
 @end
