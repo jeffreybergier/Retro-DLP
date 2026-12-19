@@ -53,6 +53,26 @@ static void checkAdaptiveFooter(NSView *footer) {
     [video doubleValue]==38000 && [video maxValue]==100000 && [audio doubleValue]==86000 && [audio maxValue]==100000 &&
     NSMinY([video frame])>=NSMaxY([audio frame]),@"The footer stacks distinct video and audio tracks without overlap");
 }
+/* Capture only the two independent transfer meters and then restore the
+   normal queue state. This keeps the completed fixture job intact. */
+static void captureAdaptiveProgress(RDLPLibraryWindowController *owner) {
+  RDLPLibrary *library=[owner valueForKey:@"library_"];
+  [owner showQueue:nil]; [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  [library setValue:[NSNumber numberWithBool:YES] forKey:@"busy_"];
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO completed:38000 expected:100000];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO completed:86000 expected:100000];
+  [[owner window] makeKeyAndOrderFront:nil]; [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  checkAdaptiveFooter([owner valueForKey:@"queueProgress_"]);
+  captureAdaptiveFooter(@"/tmp/retrodlp-adaptive-mac-library.png");
+  checkAdaptiveFooter([[owner valueForKey:@"queueWindow_"] valueForKey:@"progress_"]);
+  captureAdaptiveFooter(@"/tmp/retrodlp-adaptive-mac-queue.png");
+  [owner hideQueue:nil];
+  [library downloadEvent:RDLP_DOWNLOAD_EVENT_MUXING completed:0 expected:0];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  [library setValue:[NSNumber numberWithBool:NO] forKey:@"busy_"];
+  [library showStatus:@""];
+}
 /* Exercise the modern CGFloat-returning selector even on the Tiger runner. */
 @interface RDLPBackingScaleProbe : NSObject
 - (CGFloat)backingScaleFactor;
@@ -860,6 +880,11 @@ static void testQueueWindow(RDLPLibrary *library) {
       requireCondition(![column isEditable],@"Queue status and text cells are read-only");
     }
     requireCondition([[window_ valueForKey:@"queueProgress_"] superview]==[status superview] && [[window_ valueForKey:@"queueProgress_"] isHidden],@"Idle queue progress stays in the app-wide status bar");
+    if([[[NSProcessInfo processInfo] environment] objectForKey:@"RDAdaptiveProgressCaptureOnly"]) {
+      captureAdaptiveProgress(window_);
+      [@"PASS: adaptive video and audio progress in the app-wide footer and queue window" writeToFile:@"/tmp/retrodlp-toolbar-test.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+      [library_ shutdown]; [NSApp terminate:nil]; return;
+    }
     [library_ setValue:[NSNumber numberWithBool:YES] forKey:@"busy_"];
     [library_ downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO completed:38000 expected:100000]; statusWait(0.5);
     [library_ downloadEvent:RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO completed:86000 expected:100000];
