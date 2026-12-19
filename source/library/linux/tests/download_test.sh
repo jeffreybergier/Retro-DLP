@@ -48,7 +48,7 @@ RETRO_DLP_TEST_DOWNLOAD_REPORT=$fixture_dir/transfers.log
 export RETRO_DLP_TEST_DOWNLOAD_URL RETRO_DLP_TEST_DOWNLOAD_CA
 export RETRO_DLP_TEST_DOWNLOAD_REPORT
 output=$("$binary" 2>&1)
-expected='PASS: download failures, cleanup, cancellation, and mux retention'
+expected='PASS: concurrent adaptive downloads, cleanup, cancellation, and mux retention'
 if [ "$output" != "$expected" ]; then
   printf '%s\n' "$output" >&2
   echo "FAIL: optional download library wrote unexpected process output" >&2

@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,17 +59,18 @@ static rdlp_selection *make_selection(resolver_fixture *fixture,
   memset(&options, 0, sizeof(options));
   memset(&error, 0, sizeof(error));
   if (adaptive) {
+    const char *video_endpoint = path != NULL ? path : "video";
     snprintf(fixture->player, sizeof(fixture->player),
              "{\"playabilityStatus\":{\"status\":\"OK\"},"
              "\"videoDetails\":{\"videoId\":\"YE7VzlLtp-4\","
              "\"title\":\"download fixture\"},\"streamingData\":{"
-             "\"adaptiveFormats\":[{\"itag\":137,\"url\":\"%s/video\","
+             "\"adaptiveFormats\":[{\"itag\":137,\"url\":\"%s/%s\","
              "\"mimeType\":\"video/mp4; codecs=\\\"avc1.640028\\\"\","
              "\"width\":1920,\"height\":1080,\"contentLength\":\"32\"},"
              "{\"itag\":140,\"url\":\"%s/audio\","
              "\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
              "\"audioChannels\":2,\"contentLength\":\"32\"}]}}",
-             fixture->base_url, fixture->base_url);
+             fixture->base_url, video_endpoint, fixture->base_url);
   } else {
     snprintf(fixture->player, sizeof(fixture->player),
              "{\"playabilityStatus\":{\"status\":\"OK\"},"
@@ -102,9 +104,21 @@ static int cancel_download(void *opaque) {
   return ((download_fixture *)opaque)->cancelled;
 }
 
+/* The library may invoke the event callback from two download threads at
+   once; serialize updates and record the largest completed-byte count seen
+   per event type so the concurrency case can assert both tracks reported
+   progress. */
+static pthread_mutex_t download_event_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t download_event_max_bytes[5];
+
 static void download_event(const rdlp_download_event *event, void *opaque) {
   download_fixture *fixture = (download_fixture *)opaque;
   FILE *file;
+  if (event == NULL || event->type > RDLP_DOWNLOAD_EVENT_CLEANING_UP)
+    return;
+  pthread_mutex_lock(&download_event_lock);
+  if (event->completed_bytes > download_event_max_bytes[event->type])
+    download_event_max_bytes[event->type] = event->completed_bytes;
   if ((fixture->cancel_on_progress && event->completed_bytes != 0) ||
       (fixture->cancel_on_mux && event->type == RDLP_DOWNLOAD_EVENT_MUXING))
     fixture->cancelled = 1;
@@ -116,6 +130,11 @@ static void download_event(const rdlp_download_event *event, void *opaque) {
       fclose(file);
     }
   }
+  pthread_mutex_unlock(&download_event_lock);
+}
+
+static void download_event_reset(void) {
+  memset(download_event_max_bytes, 0, sizeof(download_event_max_bytes));
 }
 
 static int exists(const char *path) {
@@ -269,6 +288,55 @@ int main(void) {
   }
   rdlp_selection_destroy(selection);
 
+  /* Concurrency proof: both adaptive tracks download to completion at the
+     same time and each reports nonzero progress bytes. Cancelling at the
+     mux boundary keeps the 24-byte fixture MP4 (no moov/mdat, not muxable)
+     out of real muxing while still proving both tracks finished. */
+  selection = make_selection(&resolver, NULL, 1);
+  memset(&fixture, 0, sizeof(fixture));
+  fixture.cancel_on_mux = 1;
+  download_event_reset();
+  status = run_download(selection, destination, ca_path, 5000, &fixture,
+                        &result, &error);
+  if (status != RDLP_ERROR_CANCELLED || !result.source_tracks_retained ||
+      !exists(audio) || !exists(video) || exists(destination) ||
+      download_event_max_bytes[RDLP_DOWNLOAD_EVENT_DOWNLOADING_AUDIO] == 0 ||
+      download_event_max_bytes[RDLP_DOWNLOAD_EVENT_DOWNLOADING_VIDEO] == 0) {
+    fprintf(stderr, "FAIL: concurrent adaptive track download and progress\n");
+    ++failures;
+  }
+  unlink(audio);
+  unlink(video);
+  rdlp_selection_destroy(selection);
+
+  /* One track failing fails the whole download with the real error and
+     leaves no residue for either track. */
+  selection = make_selection(&resolver, "video-error", 1);
+  memset(&fixture, 0, sizeof(fixture));
+  status = run_download(selection, destination, ca_path, 5000, &fixture,
+                        &result, &error);
+  if (status != RDLP_ERROR_HTTP_STATUS || error.http_status != 503 ||
+      result.source_tracks_retained || exists(destination) ||
+      exists(partial) || exists(audio) || exists(video)) {
+    fprintf(stderr, "FAIL: adaptive one-track failure cleanup\n");
+    ++failures;
+  }
+  rdlp_selection_destroy(selection);
+
+  /* Cancelling mid-transfer stops both tracks with no residue. */
+  selection = make_selection(&resolver, NULL, 1);
+  memset(&fixture, 0, sizeof(fixture));
+  fixture.cancel_on_progress = 1;
+  status = run_download(selection, destination, ca_path, 5000, &fixture,
+                        &result, &error);
+  if (status != RDLP_ERROR_CANCELLED || result.source_tracks_retained ||
+      exists(destination) || exists(partial) || exists(audio) ||
+      exists(video)) {
+    fprintf(stderr, "FAIL: adaptive mid-transfer cancellation\n");
+    ++failures;
+  }
+  rdlp_selection_destroy(selection);
+
   selection = make_selection(&resolver, NULL, 1);
   memset(&fixture, 0, sizeof(fixture));
   fixture.block_mux_destination = 1;
@@ -301,6 +369,6 @@ int main(void) {
 
   if (failures != 0)
     return 1;
-  puts("PASS: download failures, cleanup, cancellation, and mux retention");
+  puts("PASS: concurrent adaptive downloads, cleanup, cancellation, and mux retention");
   return 0;
 }
