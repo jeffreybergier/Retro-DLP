@@ -23,6 +23,9 @@ typedef struct {
   int reenter_cancel;
   int requires_auth;
   int saw_clock;
+  int saw_anonymous_win;
+  int saw_authenticated_win;
+  int saw_client_failure;
   int64_t now;
   rdlp_context *reentry_context;
   rdlp_error_code reentry_status;
@@ -274,8 +277,17 @@ static rdlp_error_code fixture_send(void *opaque,
 
 static void fixture_event(const rdlp_event *event, void *opaque) {
   fixture_state *state = (fixture_state *)opaque;
-  if (event != NULL && event->struct_size >= sizeof(*event))
+  if (event != NULL && event->struct_size >= sizeof(*event)) {
     ++state->events;
+    if (strstr(event->message, "succeeded") != NULL) {
+      if (strstr(event->message, "authenticated") != NULL)
+        state->saw_authenticated_win = 1;
+      else
+        state->saw_anonymous_win = 1;
+    }
+    if (strstr(event->message, "failed") != NULL)
+      state->saw_client_failure = 1;
+  }
 }
 
 static int fixture_cancel(void *opaque) {
@@ -346,6 +358,8 @@ static void *run_thread_case(void *opaque) {
   config.struct_size = sizeof(config);
   config.cache_directory = test->cache_directory;
   config.transport = &transport;
+  config.event_callback = fixture_event;
+  config.callback_context = &test->state;
   config.clock_callback = fixture_clock;
   config.clock_context = &test->state;
   options.struct_size = sizeof(options);
@@ -361,7 +375,8 @@ static void *run_thread_case(void *opaque) {
                  rdlp_resolve_video(context, "YE7VzlLtp-4", &options,
                                     &selection, &error) == RDLP_OK &&
                  selection != NULL && test->state.requests == 2 &&
-                 test->state.saw_clock &&
+                 test->state.saw_clock && test->state.saw_authenticated_win &&
+                 !test->state.saw_anonymous_win &&
                  strcmp(rdlp_selection_title(selection),
                          "Public API fixture") == 0;
   rdlp_selection_destroy(selection);
@@ -662,6 +677,8 @@ static int transport_failure_test(void) {
   transport.context = &state;
   config.struct_size = sizeof(config);
   config.transport = &transport;
+  config.event_callback = fixture_event;
+  config.callback_context = &state;
   memset(&error, 0, sizeof(error));
   error.struct_size = sizeof(error);
   if (rdlp_context_create(&config, &context, &error) != RDLP_OK)
@@ -691,7 +708,8 @@ static int transport_failure_test(void) {
     }
   }
   rdlp_context_destroy(context);
-  return 1;
+  /* The malformed-response pass must log each rejected client attempt. */
+  return state.saw_client_failure;
 }
 
 static int cancellation_fixture_cancel(void *opaque) {
@@ -865,6 +883,7 @@ int main(void) {
       rdlp_resolve_video(context, video_id, &options, &selection, &error) ==
           RDLP_OK &&
       selection != NULL && state.requests == 2 && state.events != 0 &&
+      state.saw_anonymous_win && !state.saw_authenticated_win &&
       strcmp(rdlp_selection_video_id(selection), video_id) == 0 &&
       strcmp(rdlp_selection_title(selection), "Public API fixture") == 0 &&
       rdlp_selection_media_count(selection) == 1 &&

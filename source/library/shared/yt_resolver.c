@@ -293,6 +293,9 @@ static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
     if (status != YT_OK) {
       if (stop_client_search(session, status))
         goto done;
+      snprintf(message, sizeof(message), "client %s failed: %s",
+               client.name, yt_status_string(status));
+      report_progress(progress, opaque, message);
       remember_failure(session, failure, status, 1);
       continue;
     }
@@ -333,6 +336,9 @@ static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
       }
     }
     if (status != YT_OK && !stop_client_search(session, status)) {
+      snprintf(message, sizeof(message), "client %s failed: %s",
+               client.name, yt_status_string(status));
+      report_progress(progress, opaque, message);
       remember_failure(session, failure, status,
           status == YT_ERR_UNAVAILABLE ? 2 :
           (status == YT_ERR_FORMAT_UNAVAILABLE ||
@@ -352,6 +358,10 @@ static YTStatus resolve_phase(YTHttpSession *session, YTAccountContext *account,
         *best = attempt;
         memset(&attempt, 0, sizeof(attempt));
         *best_rung = rung;
+        snprintf(message, sizeof(message), "client %s succeeded (%s)",
+                 client.name,
+                 account != NULL ? "authenticated" : "anonymous");
+        report_progress(progress, opaque, message);
       }
     }
     yt_media_selection_free(&attempt);

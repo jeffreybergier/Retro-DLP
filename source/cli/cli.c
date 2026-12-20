@@ -341,7 +341,13 @@ static const char *event_detail(rdlp_event_type type) {
 
 static void cli_event(const rdlp_event *event, void *opaque) {
   (void)opaque;
-  if (event != NULL)
+  if (event == NULL)
+    return;
+  if (event->struct_size >=
+          offsetof(rdlp_event, message) + sizeof(((rdlp_event *)0)->message) &&
+      event->message[0] != '\0')
+    print_operation(event_label(event->type), event->message);
+  else
     print_operation(event_label(event->type), event_detail(event->type));
 }
 

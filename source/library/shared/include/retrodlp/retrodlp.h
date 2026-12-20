@@ -117,6 +117,11 @@ typedef struct {
   rdlp_event_type type;
   uint64_t completed_bytes;
   uint64_t expected_bytes;
+  /* Human-readable diagnostic for this event, for example which InnerTube
+   * client produced the selection and whether the request used account
+   * authentication. Empty when unavailable. Valid when struct_size covers
+   * this field; older callers may ignore it. */
+  char message[256];
 } rdlp_event;
 
 typedef void (*rdlp_event_callback)(const rdlp_event *event, void *context);

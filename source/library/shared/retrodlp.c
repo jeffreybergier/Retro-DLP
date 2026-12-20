@@ -461,6 +461,8 @@ static void facade_progress(const char *message, void *opaque) {
   memset(&event, 0, sizeof(event));
   event.struct_size = sizeof(event);
   event.type = event_type(message);
+  if (message != NULL)
+    snprintf(event.message, sizeof(event.message), "%s", message);
   context->event_callback(&event, context->callback_context);
 }
 

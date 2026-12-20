@@ -227,7 +227,11 @@ static void store_unlock(void *context) { [(NSLock *)context unlock]; }
 static int cancel_callback(void *context) { return [(RDLPLibrary *)context cancelled]?1:0; }
 static void event_callback(const rdlp_event *event,void *context) {
   NSAutoreleasePool *pool=[[NSAutoreleasePool alloc] init];
-  if(event) [(RDLPLibrary *)context resolverEvent:event->type];
+  if(event) {
+    if(event->struct_size>=offsetof(rdlp_event,message)+sizeof(((rdlp_event *)0)->message)&&event->message[0])
+      NSLog(@"RetroDLP: %s",event->message);
+    [(RDLPLibrary *)context resolverEvent:event->type];
+  }
   [pool drain];
 }
 static void service_changed(void *context) {
