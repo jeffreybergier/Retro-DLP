@@ -183,6 +183,34 @@ Apple builds use the local Altivec Intelligence container and user-supplied SDKs
   iOS legacy icon and launch-image declarations. Font Awesome player assets
   carry their bundled license; account for screen scale when rendering icons.
 
+## On-device verification
+
+- Regenerate the native fixture before every on-device suite run
+  (`podman compose run --rm altivec python3 source/gui/shared/tests/prepare_native_fixture.py build/verification/retrodlp-toolbar-fixture`)
+  and delete the guest-side copy before copying again: `scp -r` into an
+  existing guest directory nests the bundle (`/tmp/App.app/App.app`), and the
+  full suites mutate the shared fixture (store and `Rows` directory), so a
+  repeat or capture-only run fails with misleading assertions such as
+  `FAIL: Use a fresh fixture` or `FAIL: Batch groups qualities and
+  deduplicates IDs, omitting empty/off-page results`.
+- The macOS toolbar suite hangs after 63 PASS lines on a fresh headless Tiger
+  guest regardless of code changes (reproduced on pre-change builds), and the
+  iOS 6 full offline suite is flaky on the emulator: consecutive runs fail at
+  different timing-dependent assertions on both pre- and post-change builds,
+  and wiping the app container's `Documents` makes runs produce no result at
+  all. Verify on-device behavior with the isolated mode flags instead
+  (`RDAdaptiveProgressCaptureOnly=1` plus the `/tmp/retrodlp-capture-progress`
+  gate on macOS; `RDLP_TEST_PLAYBACK_ONLY=1` or
+  `RDLP_TEST_ADAPTIVE_CAPTURE_ONLY=1` builds on iOS) and treat full-suite
+  failures that reproduce across builds as environmental.
+- When a VM suite fails after a change, build the pre-change commit and run
+  the same mode on the same fresh guest before investigating the change;
+  identical behavior on both builds means the failure is not the change.
+- Tiger SSH is chronically unstable (banner-exchange timeouts); restart the
+  session instead of retrying indefinitely. Copying the guest SQLite store
+  back to the host with `scp` can silently produce an empty file; compare
+  checksums while the guest is still responsive.
+
 ## Research and fixtures
 
 - Upstream protocol references include yt-dlp's YouTube extractor and PO Token
